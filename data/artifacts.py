@@ -23,9 +23,11 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import numpy as np
 import torch
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
+MAX_TORCH_MMAP_BYTES = 2**31 - 1
 
 
 def atomic_json(path, value):
@@ -92,7 +94,7 @@ def load_token_cache(manifest, tokenizer, *, allow_empty=False):
         RuntimeError: Cache invalide
 
     Returns:
-        torch.Tensor: Les tokens chargés depuis le cache.
+        torch.Tensor | np.memmap: Les tokens mappés sur disque.
     """
     manifest = Path(manifest).resolve()
     if (manifest.parent / ".preparation_in_progress").exists():
@@ -119,6 +121,10 @@ def load_token_cache(manifest, tokenizer, *, allow_empty=False):
             if tokenizer.fingerprint(vocab_size=size) != payload["tokenizer_fingerprint"]:
                 raise ValueError("Tokenizer incompatible avec les tokens encodes")
             
+        if count * 4 > MAX_TORCH_MMAP_BYTES:
+            # Windows can reserve page-file space for the entire copy-on-write mapping.
+            # TextDataset copies only the windows it needs from this read-only map.
+            return np.memmap(binary, dtype=np.int32, mode="r", shape=(count,))
         return torch.from_file(str(binary), shared=False, size=count, dtype=torch.int32)
     
     except (OSError, ValueError, KeyError, TypeError, StopIteration) as exc:

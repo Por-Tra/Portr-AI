@@ -116,17 +116,20 @@ Wikipedia ZIM or legacy web crawler.
 
 ### 1. Data preparation
 
-The complete data pipeline is in `prepare_data.py`. It first checks the available
-Fineweb2-HQ split names, then streams the selected split, trains the BPE tokenizer
-on a small sample, separates validation documents by a stable hash of `id`, and
-encodes each document with `<EOS>` into memory-mappable `int32` files.
-
 ```bash
-python prepare_data.py --split fr --token-budget 500000000
+python main.py
 ```
 
-The generated files are `data/datasets/train.jsonl`, `data/datasets/val.jsonl`,
-`artifacts/cache/train_tokens.bin`, and `artifacts/cache/val_tokens.bin`.
+Menu option **2** builds the BPE vocabulary and encodes the French training
+and validation JSONL files configured in `main.py`. Each document ends with
+`<EOS>`. The tokenizer normalizes text to NFC and keeps Latin, Greek, and
+shared characters such as punctuation, digits and mathematical symbols.
+It applies the same normalization when encoding prompts. The tokenizer,
+caches, checkpoints, and model outputs are stored under `artifacts/pretraining_fr/`.
+
+The input documents come from Luciole Fineweb2-HQ. The standalone
+`prepare_data.py` command can collect another French corpus from Hugging Face.
+Use its output, cache, and tokenizer path arguments when writing a separate corpus.
 
 ### 2. Training
 
@@ -138,6 +141,7 @@ The manager exposes preparation, training and inference as separate actions:
 `1` status, `2` prepare pretraining, `3` resume base training, `4` fresh base,
 `5` prepare SFT, `6` resume SFT, `7` base inference, `8` SFT inference,
 `9` full base pipeline, `10` fresh SFT in an isolated run directory.
+Choose **4** when the data are prepared and you want to start a new run.
 
 A compatible checkpoint is required to resume. Completed or incompatible runs
 are rejected explicitly. New checkpoints record the training contract, tokenizer
@@ -172,34 +176,34 @@ prompt> :quit
 
 ## Configuration
 
-All parameters are centralized in `main.py` unless stated otherwise. Warmup is computed at runtime as `WARMUP_RATIO` of the total number of optimizer steps.
+The training and data settings are defined as global variables in `main.py`. Warmup is computed at runtime as `WARMUP_RATIO` of the total number of optimizer steps.
 
 **Model**
 
 | Parameter | Default | Description |
 |---|---|---|
-| `VOCAB_SIZE` | 16 000 | BPE vocabulary size |
-| `EMBEDDING_DIM` | 384 | Embedding dimension |
-| `NUM_HEADS` | 8 | Attention heads |
-| `NUM_BLOCKS` | 4 | Transformer blocks |
-| `SEQ_LENGTH` | 256 | Context length |
+| `VOCAB_SIZE` | 32 000 | BPE vocabulary size |
+| `EMBEDDING_DIM` | 896 | Embedding dimension |
+| `NUM_HEADS` | 14 | Attention heads |
+| `NUM_BLOCKS` | 18 | Transformer blocks |
+| `SEQ_LENGTH` | 1 024 | Context length |
 | `dropout` | 0.1 | Dropout rate |
-| Total parameters | about 13.3M | Current tied-embedding configuration |
+| Total parameters | 203,064,064 | Current tied-embedding configuration |
 
 **Training**
 
 | Parameter | Default | Description |
 |---|---|---|
-| `BATCH_SIZE_CUDA` / `BATCH_SIZE_CPU` | 32 / 8 | Batch size per micro-step |
-| `GRAD_ACCUM_STEPS_CUDA` / `GRAD_ACCUM_STEPS_CPU` | 2 / 4 | Effective batch size: 64 on GPU, 32 on CPU |
+| `BATCH_SIZE_CUDA` / `BATCH_SIZE_CPU` | 2 / 1 | Batch size per micro-step |
+| `GRAD_ACCUM_STEPS_CUDA` / `GRAD_ACCUM_STEPS_CPU` | 16 / 32 | 32 sequences per full optimizer step |
 | `LEARNING_RATE` | 3e-4 | Peak learning rate (cosine decay) |
 | `WEIGHT_DECAY` | 0.1 | AdamW, applied to 2D weights only |
-| `EPOCHS` | 3 | Number of epochs |
+| `EPOCHS` | 1 | Number of epochs |
 | `WARMUP_RATIO` | 0.02 | Linear warmup, 2% of optimizer steps |
 | `LABEL_SMOOTHING` | 0.1 | Reduces overconfidence |
 | `Z_LOSS_WEIGHT` | 1e-4 | Logit stabilization |
-| `USE_AMP` | True | Mixed precision (float16 on GPU) |
-| `CHECKPOINT_EVERY` | 500 | Asynchronous checkpoint frequency, in steps |
+| `USE_AMP` | True | BF16 on supported CUDA GPUs, FP16 fallback |
+| `CHECKPOINT_EVERY_STEPS` | 500 | Asynchronous checkpoint frequency, in steps |
 | `RESUME_FROM_CHECKPOINT` | True | Resume from the last checkpoint |
 
 **Mandatory repetition unlikelihood during training**
@@ -242,11 +246,11 @@ These are not full training-run estimates; setup and limitations are in the link
 |---|---|---|
 | `INFERENCE_ONLY_FROM_FINAL_MODEL` | False | Skip training and load the final model |
 | `INFER_PROMPT` | custom | Starting prompt |
-| `INFER_MAX_NEW_TOKENS` | 80 | Maximum generated tokens |
+| `INFER_MAX_NEW_TOKENS` | 512 | Maximum generated tokens |
 | `INFER_TEMPERATURE` | 0.9 | Sampling temperature |
 | `INFER_TOP_K` | 20 | Top-k sampling |
 
-**Data preparation** (command-line options)
+**Corpus collection** (`prepare_data.py`)
 
 | Option | Value | Description |
 |---|---|---|
@@ -297,7 +301,7 @@ Portr-AI/
 - [x] Training loop: mixed precision, gradient accumulation, async checkpoints
 - [x] Text generation: top-k, temperature, reprompt mode
 - [ ] Evaluation: perplexity curves, BLEU, human evaluation
-- [ ] Scaling: larger dataset, medium model of about 50M parameters
+- [ ] Complete pretraining of the 203M-parameter model
 - [ ] Advanced optimizations: Flash Attention v2, gradient checkpointing, extended KV cache
 
 ---
@@ -430,17 +434,22 @@ pip install torch torchvision torchaudio --index-url https://download.pytorch.or
 
 ### 1. Préparation des données
 
-`prepare_data.py` vérifie d’abord les splits de `Fineweb2-HQ`, échantillonne le
-corpus en streaming, entraîne le BPE sur quelques centaines de Mo, réserve la
-validation selon le hash stable de `id`, puis écrit un token `<EOS>` entre les
-documents dans les caches `int32`.
-
 ```bash
-python prepare_data.py --split fr --token-budget 500000000
+python main.py
 ```
 
-Sorties : `data/datasets/train.jsonl`, `data/datasets/val.jsonl`,
-`artifacts/cache/train_tokens.bin` et `artifacts/cache/val_tokens.bin`.
+L'option **2** encode les fichiers français `data/datasets/train.jsonl` et
+`data/datasets/val.jsonl` avec le BPE de **32 000 IDs** et ajoute un `<EOS>`
+à chaque document encodé. Le tokenizer applique une normalisation NFC et
+conserve les écritures latine et grecque ainsi que les caractères partagés,
+comme la ponctuation, les chiffres et les symboles mathématiques. Les suites
+de caractères filtrés séparent les mots de part et d'autre. La même règle
+s'applique à l'apprentissage du vocabulaire, aux caches et aux prompts.
+Les sorties couvertes par cette configuration sont dans `artifacts/pretraining_fr/`.
+
+Les fichiers locaux proviennent de [Luciole / Fineweb2-HQ, split français](https://huggingface.co/datasets/OpenLLM-France/Luciole-Training-Dataset).
+Le script autonome `prepare_data.py` permet de collecter un autre corpus depuis
+Hugging Face avec des chemins de sortie configurables.
 
 ### 2. Entraînement
 
@@ -452,6 +461,7 @@ Le manager propose des actions distinctes : `1` état, `2` préparation de la ba
 `3` reprise de base, `4` base neuve, `5` préparation SFT, `6` reprise SFT,
 `7` inférence de base, `8` inférence SFT, `9` pipeline de base complet,
 `10` nouveau SFT depuis la base dans un dossier isolé.
+Lorsque les données sont prêtes, choisir **4** pour démarrer le pré-entraînement.
 
 Une reprise exige un checkpoint compatible. Les nouveaux checkpoints conservent
 le contrat du run, l'empreinte du tokenizer et les états aléatoires CPU/CUDA.
@@ -475,25 +485,14 @@ La préparation échoue si le jeu ne contient qu'un seul groupe de questions.
 avec un champ `group` optionnel pour garder les paraphrases d'une tâche ensemble.
 Un champ `split` explicite (`train`, `dev` ou `val`) conserve les partitions lors
 d'une nouvelle préparation ; les groupes traversant plusieurs partitions sont refusés.
-Le profil actuel utilise **50 800 exemples d'entraînement** : instructions françaises
-de [Luth](https://huggingface.co/datasets/sammybow/luth-sft) filtrées et exercices
-vérifiés, dans `artifacts/sft/hf_training/20261117/ctx512/`. Ces références Luth ne
-sont pas toutes vérifiées factuellement. Le SFT actif a été poursuivi depuis le
-SFT précédent, pendant deux époques à `1e-5`. La base et ses fichiers restent intacts.
-`SFT_SEQ_LENGTH=512` est indépendant du contexte de base (`SEQ_LENGTH=256`) :
-`GPT.resize_context` étend les positions apprises avant de construire l'optimiseur.
-L'extension a été entraînée et mesurée pendant le SFT. Le batch CUDA vaut 16,
-avec accumulation sur 4 micro-batches. La loss donne le même poids à chaque
-exemple, pour conserver l'apprentissage des réponses courtes.
+Le SFT utilise un contexte de 1 024 tokens, avec des micro-batches CUDA de
+2 séquences et une accumulation sur 32 micro-batches. Sa loss donne le même
+poids à chaque exemple.
 
-Le [rapport de cette expérience](docs/EXPERIENCE_SFT_LUTH.md) décrit les sources,
-les tests réservés et les limites. **L'option 8 charge déjà le nouveau modèle**.
-L'option 10 démarre toujours un nouveau SFT depuis la base ; elle ne reproduit
-pas la continuation expérimentale. Pour répéter cette continuation sous un nouveau nom :
-
-```powershell
-python tools/hf_sft_experiment.py train --name nouveau512 --context 512 --epochs 2 --lr 0.00001 --normalization sequences
-```
+L'expérience précédente sur **50 800 exemples** combinait des instructions
+françaises de [Luth](https://huggingface.co/datasets/sammybow/luth-sft) et des
+exercices vérifiés. Son rapport et ses résultats concernent les modèles
+entraînés avec la configuration de cette expérience.
 
 Les données Parquet épinglées sont conservées dans le dossier de l'expérience.
 Les outils de la première réparation restent disponibles :
@@ -584,34 +583,34 @@ prompt> :quit
 
 ## Paramètres
 
-Tous les paramètres sont centralisés dans `main.py`, sauf mention contraire. Le warmup est calculé à l'exécution comme `WARMUP_RATIO` du nombre total de pas d'optimisation.
+Les variables globales de `main.py` définissent l'architecture, les données et l'entraînement. Le warmup est calculé à l'exécution comme `WARMUP_RATIO` du nombre total de pas d'optimisation.
 
 **Modèle**
 
 | Paramètre | Valeur par défaut | Description |
 |---|---|---|
-| `VOCAB_SIZE` | 16 000 | Taille du vocabulaire BPE |
-| `EMBEDDING_DIM` | 384 | Dimension des embeddings |
-| `NUM_HEADS` | 8 | Têtes d'attention |
-| `NUM_BLOCKS` | 4 | Blocs Transformer |
-| `SEQ_LENGTH` | 256 | Longueur du contexte |
+| `VOCAB_SIZE` | 32 000 | Taille du vocabulaire BPE |
+| `EMBEDDING_DIM` | 896 | Dimension des embeddings |
+| `NUM_HEADS` | 14 | Têtes d'attention |
+| `NUM_BLOCKS` | 18 | Blocs Transformer |
+| `SEQ_LENGTH` | 1 024 | Longueur du contexte |
 | `dropout` | 0.1 | Taux de dropout |
-| Paramètres totaux | environ 13,3 M | Configuration actuelle avec poids d'embedding partagés |
+| Paramètres totaux | 203 064 064 | Configuration actuelle avec poids d'embedding partagés |
 
 **Entraînement**
 
 | Paramètre | Valeur par défaut | Description |
 |---|---|---|
-| `BATCH_SIZE_CUDA` / `BATCH_SIZE_CPU` | 32 / 8 | Taille de batch par micro-pas |
-| `GRAD_ACCUM_STEPS_CUDA` / `GRAD_ACCUM_STEPS_CPU` | 2 / 4 | Batch effectif : 64 sur GPU, 32 sur CPU |
+| `BATCH_SIZE_CUDA` / `BATCH_SIZE_CPU` | 2 / 1 | Taille de batch par micro-pas |
+| `GRAD_ACCUM_STEPS_CUDA` / `GRAD_ACCUM_STEPS_CPU` | 16 / 32 | 32 séquences par pas complet |
 | `LEARNING_RATE` | 3e-4 | Learning rate maximal (décroissance cosinus) |
 | `WEIGHT_DECAY` | 0.1 | AdamW, appliqué aux poids 2D uniquement |
-| `EPOCHS` | 3 | Nombre d'epochs |
+| `EPOCHS` | 1 | Nombre d'epochs |
 | `WARMUP_RATIO` | 0.02 | Warmup linéaire, 2 % des pas d'optimisation |
 | `LABEL_SMOOTHING` | 0.1 | Réduit la sur-confiance |
 | `Z_LOSS_WEIGHT` | 1e-4 | Stabilisation des logits |
-| `USE_AMP` | True | Précision mixte (float16 sur GPU) |
-| `CHECKPOINT_EVERY` | 500 | Fréquence des checkpoints asynchrones, en pas |
+| `USE_AMP` | True | BF16 si le GPU CUDA le permet, sinon FP16 |
+| `CHECKPOINT_EVERY_STEPS` | 500 | Fréquence des checkpoints asynchrones, en pas |
 | `RESUME_FROM_CHECKPOINT` | True | Reprise depuis le dernier checkpoint |
 
 **Anti-répétition obligatoire pendant l'entraînement : unlikelihood**
@@ -665,11 +664,11 @@ d'un run complet ; protocole et limites figurent dans la documentation liée.
 |---|---|---|
 | `INFERENCE_ONLY_FROM_FINAL_MODEL` | False | Saute l'entraînement et charge le modèle final |
 | `INFER_PROMPT` | personnalisé | Prompt de départ |
-| `INFER_MAX_NEW_TOKENS` | 80 | Nombre maximal de tokens générés |
+| `INFER_MAX_NEW_TOKENS` | 512 | Nombre maximal de tokens générés |
 | `INFER_TEMPERATURE` | 0.9 | Température d'échantillonnage |
 | `INFER_TOP_K` | 20 | Échantillonnage top-k |
 
-**Préparation des données** (options en ligne de commande)
+**Collecte d'un corpus** (`prepare_data.py`)
 
 | Option | Valeur | Description |
 |---|---|---|
@@ -719,7 +718,7 @@ Portr-AI/
 - [x] Boucle d'entraînement : précision mixte, accumulation de gradients, checkpoints asynchrones
 - [x] Génération de texte : top-k, température, mode reprompt
 - [ ] Évaluation : courbes de perplexité, BLEU, évaluation humaine
-- [ ] Passage à l'échelle : dataset plus grand, modèle moyen d'environ 50 M de paramètres
+- [ ] Terminer le pré-entraînement du modèle de 203 M de paramètres
 - [ ] Optimisations avancées : Flash Attention v2, gradient checkpointing, KV cache étendu
 
 ---
