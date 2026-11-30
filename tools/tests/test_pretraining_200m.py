@@ -22,9 +22,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 import torch
+from torch.nn import functional as F
+from torch.utils.data import DataLoader, TensorDataset
 
 import main
 import prepare_data
+import training.train as training
 from data.artifacts import load_token_cache
 from tokenizer.normalization import FRENCH_NORMALIZATION, LEGACY_NORMALIZATION, normalize_text
 from tokenizer.tokenizer import Tokenizer
@@ -41,6 +44,63 @@ class Pretraining200MTests(unittest.TestCase):
         self.assertEqual(sum(parameter.numel() for parameter in model.parameters()), 203_064_064)
         self.assertIs(model.embedding.token_emb.weight, model.output_head.weight)
         self.assertEqual(main.BATCH_SIZE_CUDA * main.GRAD_ACCUM_STEPS_CUDA * main.SEQ_LENGTH, 32_768)
+        self.assertEqual(main.CHECKPOINT_EVERY_STEPS, 200)
+
+    def test_validation_sample_is_fixed_and_spans_the_split(self):
+        full = DataLoader(torch.arange(100), batch_size=2)
+        sampled = main._sample_validation_across_corpus(full, 3)
+        first = torch.cat(list(sampled)).tolist()
+        self.assertEqual(first, [8, 25, 41, 58, 75, 91])
+        self.assertEqual(torch.cat(list(sampled)).tolist(), first)
+        self.assertIs(main._sample_validation_across_corpus(full, 50), full)
+
+    def test_full_validation_scores_best_model_before_final_checkpoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            torch.manual_seed(19)
+            model = main.GPT(8, 4, embedding_dim=8, num_heads=2, num_blocks=1, dropout=0)
+            x = torch.randint(0, 8, (6, 4))
+            full = DataLoader(TensorDataset(x, x.roll(-1, 1)), batch_size=2)
+            sampled = main._sample_validation_across_corpus(full, 1)
+            optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+            config = training.TrainConfig(
+                use_amp=False, eval_interval=1, checkpoint_every_steps=1, eval_max_batches=1,
+                save_best_model_state=True, checkpoint_dir=str(root), final_model_dir=str(root),
+                benchmark_path=str(root / "metrics.csv"), device="cpu",
+            )
+            losses = iter([1.0, 2.0, 3.0])
+            states = []
+            checkpoint_path = root / config.checkpoint_name
+            weight_key = "embedding.token_emb.weight"
+
+            def evaluate(candidate, loader, loss_fn, device, use_amp, amp_dtype, max_batches=None):
+                weights = candidate.state_dict()[weight_key]
+                if loader is full:
+                    self.assertIsNone(max_batches)
+                    torch.testing.assert_close(weights, states[0], rtol=0, atol=0)
+                    checkpoint = torch.load(checkpoint_path, weights_only=True)
+                    self.assertEqual((checkpoint["epoch"], checkpoint["step"]), (0, 2))
+                    return 4.0
+                self.assertIs(loader, sampled)
+                self.assertEqual(max_batches, 1)
+                states.append(weights.clone())
+                return next(losses)
+
+            def loss_fn(logits, targets):
+                return F.cross_entropy(logits.flatten(0, 1), targets.flatten())
+
+            with patch.object(training, "evaluate", side_effect=evaluate):
+                history = training.train_model(
+                    model, full, optimizer, loss_fn, config, val_dataloader=sampled, full_val_dataloader=full,
+                )
+            best = torch.load(history["final_model_path"], weights_only=True)
+            latest = torch.load(checkpoint_path, weights_only=True)
+            self.assertEqual(history["val_losses"], [1.0, 2.0, 3.0])
+            self.assertEqual(best["selection"]["step"], 1)
+            self.assertEqual(best["selection"]["full_val_loss"], 4.0)
+            self.assertEqual((latest["epoch"], latest["step"]), (1, 3))
+            torch.testing.assert_close(latest["model_state_dict"][weight_key], states[-1], rtol=0, atol=0)
+            torch.testing.assert_close(model.state_dict()[weight_key], states[0], rtol=0, atol=0)
 
     def test_strict_corpus_only_publishes_complete_cache(self):
         text = "Un petit corpus français. C'est un exemple."
@@ -149,7 +209,7 @@ class Pretraining200MTests(unittest.TestCase):
                 VAL_DATASET_JSONL_PATH=str(val_path), PREPARED_CACHE_DIR=cache_dir,
                 TOKENIZER_MODEL_PATH=str(bpe_path), PRETRAIN_TOKENIZER_SAMPLE_PATH=root / "missing_sample",
                 PRETRAIN_TOKENIZER_SEED_PATH=root / "missing_seed", CHECKPOINT_DIR=str(root / "checkpoints"),
-                FINAL_MODEL_DIR=str(root / "models"),
+                FINAL_MODEL_DIR=str(root / "models"), PRETRAIN_ADDITIONS_DIR=None, BASE_PREPARED_CACHE_DIR=None,
             ), patch("builtins.input", return_value="2"):
                 self.assertEqual(main.main(), 0)
                 tokenizer = Tokenizer.load(bpe_path)

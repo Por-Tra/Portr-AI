@@ -31,6 +31,7 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
 from array import array
 from contextlib import ExitStack
 from pathlib import Path
@@ -41,7 +42,7 @@ from tqdm import tqdm
 
 from tokenizer.tokenizer import Tokenizer
 from tokenizer.normalization import LEGACY_NORMALIZATION, normalize_text
-from data.artifacts import atomic_json, file_identity
+from data.artifacts import atomic_json, file_identity, load_token_cache
 
 
 DATASET_NAME = "OpenLLM-France/Luciole-Training-Dataset"
@@ -243,10 +244,10 @@ def write_jsonl_and_count(split, seed, output_dir, cache_dir, token_budget, toke
     return documents, counts["train"], counts["val"]
 
 
-def _encode_jsonl_split(path, bin_path, encode, eos_id, split):
+def _encode_jsonl_split(path, bin_path, encode, eos_id, split, *, append=False):
     token_count = 0
     buffer = array("i")
-    with bin_path.open("wb") as output:
+    with bin_path.open("ab" if append else "wb") as output:
         for _, text in tqdm(iter_jsonl(path), desc=f"Encoding {split}"):
             encoded = encode(text)
             if not encoded:
@@ -309,15 +310,33 @@ def _filter_tokenizer_seed(seed, normalization):
     return filtered
 
 
+def _reuse_local_cache(cache_dir, split, source, tokenizer, destination):
+    if cache_dir is None or cache_dir.resolve() == destination.parent.resolve():
+        return 0
+    manifest = cache_dir / f"{split}_tokens.json"
+    try:
+        metadata = json.loads(manifest.read_text(encoding="utf-8"))
+        if (metadata.get("source_file") != source or metadata.get("additional_source") is not None
+                or metadata.get("bin_path") != destination.name):
+            return 0
+        count = len(load_token_cache(manifest, tokenizer))
+    except (OSError, ValueError, RuntimeError):
+        return 0
+    shutil.copyfile(cache_dir / destination.name, destination)
+    return count
+
+
 def prepare_local_dataset(train_path, val_path, cache_dir, tokenizer_path, vocab_size, seq_length,
                           *, sample_path, sample_bytes, seed_tokenizer_path,
-                          normalization=LEGACY_NORMALIZATION):
+                          normalization=LEGACY_NORMALIZATION, additions=None, reuse_cache_dir=None):
     """Encode les deux jeux JSONL locaux avec le BPE configure pour l'entrainement."""
     if sample_bytes <= 0 or seq_length <= 0:
         raise ValueError("La taille de l'echantillon BPE et le contexte doivent etre positifs.")
     
     sources = {"train": train_path, "val": val_path}
     identities = {split: file_identity(path) for split, path in sources.items()}
+    additions = additions or {}
+    added_identities = {split: file_identity(path) for split, path in additions.items()}
     
     if train_path.resolve() == val_path.resolve():
         raise ValueError("L'entrainement et la validation exigent deux fichiers sources distincts.")
@@ -362,11 +381,21 @@ def prepare_local_dataset(train_path, val_path, cache_dir, tokenizer_path, vocab
     counts = {}
     for split, path in sources.items():
         bin_path = cache_dir / f"{split}_tokens.bin"
-        counts[split] = _encode_jsonl_split(path, bin_path, encode, eos_id, split)
+        base_count = _reuse_local_cache(reuse_cache_dir, split, identities[split], tokenizer, bin_path)
+        if base_count == 0:
+            base_count = _encode_jsonl_split(path, bin_path, encode, eos_id, split)
+        added_count = (
+            _encode_jsonl_split(additions[split], bin_path, encode, eos_id, f"{split} ajoute", append=True)
+            if split in additions else 0
+        )
+        counts[split] = base_count + added_count
+        if split in additions:
+            print(f"[corpus] {split} | base={base_count:,} | ajouts={added_count:,} tokens")
         if counts[split] <= seq_length:
             raise ValueError(f"Le jeu {split} ne contient pas assez de tokens pour un contexte de {seq_length}.")
 
-    if identities != {split: file_identity(path) for split, path in sources.items()}:
+    if (identities != {split: file_identity(path) for split, path in sources.items()}
+            or added_identities != {split: file_identity(path) for split, path in additions.items()}):
         raise RuntimeError("Un fichier source a change pendant l'encodage. Relancer la preparation.")
     fingerprint = tokenizer.fingerprint()
     for split, count in counts.items():
@@ -374,6 +403,7 @@ def prepare_local_dataset(train_path, val_path, cache_dir, tokenizer_path, vocab
             "split": split, "token_count": count, "dtype": "int32", "bin_path": f"{split}_tokens.bin",
             "tokenizer_fingerprint": fingerprint, "tokenizer_vocab_size": vocab_size,
             "source_file": identities[split],
+            "additional_source": added_identities.get(split),
         })
     pending.unlink()
     return counts

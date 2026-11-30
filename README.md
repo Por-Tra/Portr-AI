@@ -48,7 +48,7 @@ The data sources, tokenizer and quality filters are configured for French. The p
 
 ```mermaid
 flowchart LR
-    A["Hugging Face<br/>Luciole Fineweb2-HQ / fr"] --> B["Cleaning<br/>document split, EOS"]
+    A["Hugging Face<br/>Fineweb2-HQ, novels, Wikipedia"] --> B["Cleaning<br/>document split, EOS"]
     B --> C["Tokenization<br/>BPE from scratch"]
     C --> D["Training<br/>AdamW, AMP, checkpoints"]
     D --> E["Inference<br/>KV cache, top-k sampling"]
@@ -56,7 +56,7 @@ flowchart LR
 
 | Stage | What it does | Output |
 |---|---|---|
-| Data preparation | Streams Fineweb2-HQ, filters lightly, splits by document hash, trains BPE on a sample, and encodes with EOS | `train.jsonl`, `val.jsonl`, `*.bin` |
+| Data preparation | Combines the French base and deduplicated supplements, then encodes with the BPE and document EOS | `train.jsonl`, `val.jsonl`, `*.bin` |
 | Tokenization | BPE model trained only on the tokenizer sample | `bpe_model.json` |
 | Training | Next-token prediction on sliding windows | checkpoints, final model |
 | Inference | Autoregressive generation with KV cache | generated text |
@@ -127,7 +127,9 @@ shared characters such as punctuation, digits and mathematical symbols.
 It applies the same normalization when encoding prompts. The tokenizer,
 caches, checkpoints, and model outputs are stored under `artifacts/pretraining_fr/`.
 
-The input documents come from Luciole Fineweb2-HQ. The standalone
+The base is Luciole Fineweb2-HQ. Option **2** adds French novels from Project
+Gutenberg and French Wikipedia articles from pinned Hugging Face revisions.
+See [data licenses and credits](#licences-et-attributions-des-donnees). The standalone
 `prepare_data.py` command can collect another French corpus from Hugging Face.
 Use its output, cache, and tokenizer path arguments when writing a separate corpus.
 
@@ -149,6 +151,9 @@ fingerprint and CPU/CUDA RNG state. Training gradients and logged loss are weigh
 by supervised token counts across accumulated micro-batches. Metrics are CSV files
 under `artifacts/`; `tools/analyze_benchmark.py` creates the plots and report.
 Train loss includes regularization and mandatory UL; perplexity comes from validation CE.
+Pretraining saves a resume checkpoint every 200 optimizer steps. A fixed set of
+windows spread across validation selects the best model. The complete validation
+split is evaluated once at the end on that model.
 
 <p align="center">
   <img src="asset/grad_norm.png" width="48%" alt="Norme des gradients"/>
@@ -203,7 +208,7 @@ The training and data settings are defined as global variables in `main.py`. War
 | `LABEL_SMOOTHING` | 0.1 | Reduces overconfidence |
 | `Z_LOSS_WEIGHT` | 1e-4 | Logit stabilization |
 | `USE_AMP` | True | BF16 on supported CUDA GPUs, FP16 fallback |
-| `CHECKPOINT_EVERY_STEPS` | 500 | Asynchronous checkpoint frequency, in steps |
+| `CHECKPOINT_EVERY_STEPS` | 200 | Asynchronous checkpoint frequency, in optimizer steps |
 | `RESUME_FROM_CHECKPOINT` | True | Resume from the last checkpoint |
 
 **Mandatory repetition unlikelihood during training**
@@ -368,7 +373,7 @@ Les sources de données, le tokenizer et les filtres de qualité sont configuré
 
 ```mermaid
 flowchart LR
-    A["Préparation<br/>Fineweb2-HQ streaming"] --> B["Tokenisation<br/>BPE sur échantillon"]
+    A["Préparation<br/>Fineweb2-HQ, romans, Wikipédia"] --> B["Tokenisation<br/>BPE sur échantillon"]
     B --> C["Encodage<br/>EOS + cache int32"]
     C --> D["Entraînement<br/>AdamW, AMP, checkpoints"]
     D --> E["Inférence<br/>KV cache, échantillonnage top-k"]
@@ -447,7 +452,14 @@ de caractères filtrés séparent les mots de part et d'autre. La même règle
 s'applique à l'apprentissage du vocabulaire, aux caches et aux prompts.
 Les sorties couvertes par cette configuration sont dans `artifacts/pretraining_fr/`.
 
-Les fichiers locaux proviennent de [Luciole / Fineweb2-HQ, split français](https://huggingface.co/datasets/OpenLLM-France/Luciole-Training-Dataset).
+Le corpus de base provient de [Luciole / Fineweb2-HQ, split français](https://huggingface.co/datasets/OpenLLM-France/Luciole-Training-Dataset).
+L’option **2** ajoute des romans français et des articles de Wikipédia en
+français à partir de révisions Hugging Face fixées. Les deux jeux de base
+servent à exclure les doublons exacts après normalisation. Les romans
+conservent le découpage par livre de leur source. Wikipédia réserve environ
+1 % des articles à la validation, selon un hash de leur identifiant.
+Les fichiers d’ajouts gardent le titre, l’URL et la licence de chaque texte.
+Voir les [licences et attributions](#licences-et-attributions-des-donnees).
 Le script autonome `prepare_data.py` permet de collecter un autre corpus depuis
 Hugging Face avec des chemins de sortie configurables.
 
@@ -470,10 +482,14 @@ de tokens supervisés. Les métriques sont des CSV dans `artifacts/` ;
 `tools/analyze_benchmark.py` produit les graphiques et le rapport.
 La loss train inclut les régularisations et UL ; la perplexité vient de la CE de validation.
 
-Le SFT conserve désormais **le meilleur modèle de validation** pour l'inférence,
-avec l'époque et le step retenus dans `selection`. Le checkpoint de reprise garde
-la dernière étape et son optimiseur. Ce choix ne change pas le comportement du
-pré-entraînement (`TrainConfig.save_best_model_state=False` par défaut).
+En pré-entraînement, un checkpoint de reprise est écrit tous les **200 pas**
+d’optimisation. Le meilleur modèle est choisi selon la cross-entropy calculée
+sur des fenêtres fixes, réparties sur l’ensemble du jeu de validation. À la
+fin, le modèle retenu est évalué sur le jeu complet. Le CSV enregistre cette
+mesure sous `validation_full`, et les poids retenus enregistrent le pas et
+les scores dans `selection`. Le checkpoint de reprise contient les derniers
+poids et l’état de leur optimiseur. Le SFT sélectionne aussi son meilleur modèle
+de validation pour l’inférence.
 
 Les réponses d'un seul token sont acceptées. La préparation déduplique les paires
 et sépare train/validation par groupes de questions tokenisées : une question
@@ -610,7 +626,7 @@ Les variables globales de `main.py` définissent l'architecture, les données et
 | `LABEL_SMOOTHING` | 0.1 | Réduit la sur-confiance |
 | `Z_LOSS_WEIGHT` | 1e-4 | Stabilisation des logits |
 | `USE_AMP` | True | BF16 si le GPU CUDA le permet, sinon FP16 |
-| `CHECKPOINT_EVERY_STEPS` | 500 | Fréquence des checkpoints asynchrones, en pas |
+| `CHECKPOINT_EVERY_STEPS` | 200 | Fréquence des checkpoints asynchrones, en pas d’optimisation |
 | `RESUME_FROM_CHECKPOINT` | True | Reprise depuis le dernier checkpoint |
 
 **Anti-répétition obligatoire pendant l'entraînement : unlikelihood**
@@ -737,6 +753,23 @@ Portr-AI/
 - [BPE expliqué (vidéo)](https://youtu.be/VrZTHO1E76w)
 
 ---
+
+<a id="licences-et-attributions-des-donnees"></a>
+
+## Licences et attributions des données
+
+| Source | Données utilisées | Licence et crédit |
+|---|---|---|
+| [Luciole Training Dataset](https://huggingface.co/datasets/OpenLLM-France/Luciole-Training-Dataset) | Configuration `Fineweb2-HQ`, split `fr`, collecté et tokenisé pour Portr-AI | [ODC-BY 1.0](https://opendatacommons.org/licenses/by/1-0/) pour [FineWeb2-HQ](https://huggingface.co/datasets/epfml/FineWeb2-HQ). La compilation Luciole indique [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Crédit à OpenLLM France et à l’EPFL. |
+| [Romans français du XIXᵉ siècle, phuvey](https://huggingface.co/datasets/phuvey/romans-francais-19e/tree/fc371b434691f35e0dc4084ee032aa9b3c3f60fb) | Jeux `train` et `validation`, dédupliqués avant tokenisation | Œuvres dans le domaine public en France selon la fiche. Sélection et mise en forme sous [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). Crédit à phuvey, aux auteurs des œuvres et aux bénévoles du Project Gutenberg. |
+| [Wikimedia Wikipedia](https://huggingface.co/datasets/wikimedia/wikipedia/tree/b04c8d1ceb2f5cd4588862100d08de323dccfbaa/20231101.fr) | Fichier `train-00011-of-00017.parquet` du dump français du 1er novembre 2023, articles sélectionnés, dédupliqués et tokenisés | Crédit aux contributeurs de chaque article via l’URL d’origine. La fiche indique [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) et, selon le texte, [GFDL](https://www.gnu.org/licenses/fdl-1.3.html). Voir les [conditions de réutilisation de Wikimedia](https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use#7._Licensing_of_Content). |
+
+Les JSONL dans `artifacts/pretraining_fr/corpus_additions/` conservent les titres,
+les URL d’origine et les licences. Leur `sources.json` enregistre les révisions et
+les jeux utilisés. Les poids exportés conservent les crédits dans `data_sources`.
+
+- Bettina Messmer, Vinko Sabolčec et Martin Jaggi (2025), [Enhancing Multilingual LLM Pretraining with Model-Based Data Selection](https://arxiv.org/abs/2502.10361).
+- Wikimedia Foundation, [Wikimedia Downloads](https://dumps.wikimedia.org/), dump français du 1er novembre 2023.
 
 ## Auteur et licence
 

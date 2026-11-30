@@ -38,7 +38,7 @@ from collections import Counter
 from functools import partial
 
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 
 from tokenizer.tokenizer import Tokenizer
 from tokenizer.normalization import FRENCH_NORMALIZATION
@@ -95,7 +95,7 @@ WARMUP_RATIO = 0.02
 LR_DECAY_FACTOR = 0.1
 USE_AMP = True
 RESUME_FROM_CHECKPOINT = True
-CHECKPOINT_EVERY_STEPS = 500
+CHECKPOINT_EVERY_STEPS = 200
 EVAL_INTERVAL = 500
 EVAL_MAX_BATCHES = 64
 
@@ -122,7 +122,9 @@ SAVE_FINAL_MODEL_STATE = True
 FINAL_MODEL_DIR = str(PRETRAINING_DIR / "models")
 FINAL_MODEL_NAME = "gpt_final_state.pt"
 TOKENIZER_MODEL_PATH = str(PRETRAINING_DIR / "tokenizer/bpe_model.json")
-PREPARED_CACHE_DIR = PRETRAINING_DIR / "cache"
+BASE_PREPARED_CACHE_DIR = PRETRAINING_DIR / "cache"
+PRETRAIN_ADDITIONS_DIR = PRETRAINING_DIR / "corpus_additions"
+PREPARED_CACHE_DIR = PRETRAINING_DIR / "cache_enriched"
 PIPELINE_MODE = "resume"
 ENCODE_CORPUS_LIMIT = 0
 MAX_TOKENS_FOR_TRAIN = None
@@ -250,6 +252,10 @@ def _base_data_counts():
 
     
     counts = {}
+    additions_manifest = (
+        json.loads((PRETRAIN_ADDITIONS_DIR / "sources.json").read_text(encoding="utf-8"))
+        if PRETRAIN_ADDITIONS_DIR is not None else None
+    )
 
     for split, source in (("train", DATASET_JSONL_PATH), ("val", VAL_DATASET_JSONL_PATH)):
         manifest = PREPARED_CACHE_DIR / f"{split}_tokens.json"
@@ -257,6 +263,14 @@ def _base_data_counts():
 
         if metadata["source_file"] != file_identity(source):
             raise ValueError(f"Le fichier source {split} a change depuis l'encodage.")
+        addition = file_identity(PRETRAIN_ADDITIONS_DIR / f"{split}.jsonl") if PRETRAIN_ADDITIONS_DIR is not None else None
+        if metadata.get("additional_source") != addition:
+            raise ValueError(f"Le fichier d'ajouts {split} a change depuis l'encodage.")
+        if additions_manifest is not None and (
+            additions_manifest["outputs"][split] != addition
+            or additions_manifest["contract"]["base"][split] != metadata["source_file"]
+        ):
+            raise ValueError(f"La provenance du jeu {split} doit etre reconstruite via l'option 2.")
         
         counts[split] = len(load_token_cache(manifest, tokenizer))
 
@@ -371,12 +385,19 @@ def _prepare_pretraining_data() -> None:
     if Path(CHECKPOINT_DIR, CHECKPOINT_NAME).exists() or _base_model_path().exists():
         raise RuntimeError("Ce run utilise deja le corpus configure. Restaurer ses donnees ou choisir un nouveau repertoire.")
 
+    train_path, val_path = Path(DATASET_JSONL_PATH), Path(VAL_DATASET_JSONL_PATH)
+    additions = None
+    if PRETRAIN_ADDITIONS_DIR is not None:
+        from data.corpus_additions import prepare_additions
+        additions = prepare_additions(PRETRAIN_ADDITIONS_DIR, train_path, val_path, PRETRAIN_TEXT_NORMALIZATION)
+
     counts = prepare_local_dataset(
-        Path(DATASET_JSONL_PATH), Path(VAL_DATASET_JSONL_PATH), PREPARED_CACHE_DIR,
+        train_path, val_path, PREPARED_CACHE_DIR,
         Path(TOKENIZER_MODEL_PATH), VOCAB_SIZE, SEQ_LENGTH,
         sample_path=PRETRAIN_TOKENIZER_SAMPLE_PATH, sample_bytes=PRETRAIN_TOKENIZER_SAMPLE_BYTES,
         seed_tokenizer_path=PRETRAIN_TOKENIZER_SEED_PATH,
         normalization=PRETRAIN_TEXT_NORMALIZATION,
+        additions=additions, reuse_cache_dir=BASE_PREPARED_CACHE_DIR,
     )
     print(f"[main] Corpus local encode : train={counts['train']:,} | val={counts['val']:,}")
 
@@ -870,6 +891,25 @@ def _build_dataloaders(tokenizer_model, device: torch.device):
     return train_loader, val_loader
 
 
+def _sample_validation_across_corpus(dataloader: DataLoader, max_batches: int | None) -> DataLoader:
+    if max_batches is None:
+        return dataloader
+    size = len(dataloader.dataset)
+    sample_size = min(size, max_batches * dataloader.batch_size)
+    if sample_size == size:
+        return dataloader
+    # Take the midpoint of each equally sized interval in the validation split.
+    indices = [(2 * index + 1) * size // (2 * sample_size) for index in range(sample_size)]
+    return DataLoader(
+        Subset(dataloader.dataset, indices),
+        batch_size=dataloader.batch_size,
+        collate_fn=dataloader.collate_fn,
+        num_workers=dataloader.num_workers,
+        pin_memory=dataloader.pin_memory,
+        persistent_workers=dataloader.persistent_workers,
+    )
+
+
 def _train_pipeline(dataloader: DataLoader, val_dataloader: DataLoader | None, tokenizer_model, device: torch.device):
     """
     Entraîne le modèle GPT sur les données fournies par le dataloader, en utilisant les configurations définies et en sauvegardant les checkpoints et le modèle final
@@ -923,6 +963,7 @@ def _train_pipeline(dataloader: DataLoader, val_dataloader: DataLoader | None, t
         resume_from_checkpoint=RESUME_FROM_CHECKPOINT,
         checkpoint_every_steps=CHECKPOINT_EVERY_STEPS,
         save_final_model_state=SAVE_FINAL_MODEL_STATE,
+        save_best_model_state=True,
         final_model_dir=FINAL_MODEL_DIR,
         final_model_name=FINAL_MODEL_NAME,
         warmup_ratio=WARMUP_RATIO,
@@ -949,14 +990,25 @@ def _train_pipeline(dataloader: DataLoader, val_dataloader: DataLoader | None, t
     train_cfg.tokenizer_fingerprint = tokenizer_model.fingerprint()
     train_cfg.data_identity = {split: file_identity(PREPARED_CACHE_DIR / f"{split}_tokens.json") for split in ("train", "val")}
     train_cfg.data_identity["binaries"] = {split: file_identity(PREPARED_CACHE_DIR / f"{split}_tokens.bin") for split in ("train", "val")}
+    from data.corpus_additions import BASE_SOURCE
+
+    train_cfg.data_sources = [BASE_SOURCE]
+    if PRETRAIN_ADDITIONS_DIR is not None:
+        sources_manifest = PRETRAIN_ADDITIONS_DIR / "sources.json"
+        sources = json.loads(sources_manifest.read_text(encoding="utf-8"))
+        train_cfg.data_sources.extend(sources["contract"]["sources"])
+        train_cfg.data_identity["sources"] = file_identity(sources_manifest)
 
     #& Validation : cross-entropy pure (sans label smoothing ni z-loss)
     #& -> perplexite interpretable
     eval_loss_fn = partial(autoregressive_cross_entropy, ignore_index=LOSS_IGNORE_INDEX)
 
+    sampled_validation = (
+        _sample_validation_across_corpus(val_dataloader, EVAL_MAX_BATCHES) if val_dataloader is not None else None
+    )
     history = train_model(model=model, dataloader=dataloader,
         optimizer=optimizer, loss_fn=loss_fn, config=train_cfg,
-        val_dataloader=val_dataloader, eval_loss_fn=eval_loss_fn)
+        val_dataloader=sampled_validation, eval_loss_fn=eval_loss_fn, full_val_dataloader=val_dataloader)
 
     if history["epoch_losses"]:
         print(f"[main] final train loss (avec label smoothing): {history['epoch_losses'][-1]:.4f}")
