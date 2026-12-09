@@ -45,13 +45,18 @@ if str(ROOT) not in sys.path:
 
 from model.gpt_model import GPT
 from tokenizer.tokenizer import Tokenizer
+import main as pipeline
 
 
 def resolve_model(selection: str) -> Path:
     if selection == "base":
+        if pipeline._base_model_path().is_file():
+            return pipeline._base_model_path()
         return ROOT / "artifacts/models/gpt_final_state.pt"
     if selection != "sft":
         return Path(selection).expanduser().resolve()
+    if pipeline._sft_model_path().is_file():
+        return pipeline._sft_model_path()
     pointer = ROOT / "artifacts/sft/active_run.json"
     if not pointer.exists():
         return ROOT / "artifacts/sft/models/sft_final_state.pt"
@@ -258,7 +263,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--model", default="sft", help="sft (actif), base, ou chemin d'un artefact .pt")
     parser.add_argument("--checkpoint", dest="model", help=argparse.SUPPRESS)
-    parser.add_argument("--tokenizer", type=Path, default=ROOT / "tokenizer/token/bpe_model.json")
+    parser.add_argument("--tokenizer", type=Path, help="Chemin du BPE si le modele utilise un tokenizer distinct.")
     parser.add_argument("--kind", choices=("tokens", "positions", "contextual"), default="tokens")
     parser.add_argument("--text", action="append", default=[], help="Texte a encoder, option repetable (mode contextual)")
     parser.add_argument("--text-file", type=Path, help="Fichier UTF-8, un texte par ligne non vide")
@@ -290,6 +295,11 @@ def main(argv=None):
     args = parse_args(argv)
     torch.set_num_threads(min(8, os.cpu_count() or 1))
     checkpoint = resolve_model(args.model).resolve()
+    if args.tokenizer is None:
+        args.tokenizer = (
+            Path(pipeline.TOKENIZER_MODEL_PATH) if checkpoint.is_relative_to(pipeline.PRETRAINING_DIR.resolve())
+            else ROOT / "tokenizer/token/bpe_model.json"
+        )
     tokenizer = Tokenizer.load(args.tokenizer)
     payload, state, digest = load_weights(checkpoint, tokenizer)
     context = state["embedding.position_emb.weight"].shape[0]
@@ -329,7 +339,8 @@ def main(argv=None):
     if output.suffix.lower() != ".html":
         raise ValueError("--output doit etre un fichier .html")
     outputs = {output, output.with_suffix(".json"), output.with_suffix(".npz")}
-    protected = {checkpoint, args.tokenizer.resolve(), (ROOT / "artifacts/sft/active_run.json").resolve()}
+    protected = {checkpoint, args.tokenizer.resolve(), (ROOT / "artifacts/sft/active_run.json").resolve(),
+                 pipeline.SFT_ACTIVE_RUN_PATH.resolve()}
     if outputs & protected:
         raise ValueError("La sortie ne doit pas remplacer un artefact d'entree")
     write_viewer(output, rows, indices, coordinates, neighbors, scores, metadata)

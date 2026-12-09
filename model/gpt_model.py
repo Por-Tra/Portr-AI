@@ -235,7 +235,7 @@ class GPT(nn.Module):
         x = self.final_ln(x)
         return past_kvs, input_tokens.shape[1], self.output_head(x[:, -1, :])
 
-    def generate(self, initial_tokens, max_length, temperature = 1.0, top_k = None, eos_token_id = None):
+    def generate(self, initial_tokens, max_length, temperature = 1.0, top_k = None, eos_token_id = None, *, token_mask = None):
         """
         Génère des tokens avec KV Cache.
 
@@ -253,6 +253,7 @@ class GPT(nn.Module):
             temperature   : Contrôle la diversité (< 1.0 = plus conservateur)
             top_k         : Si spécifié, sample parmi les top-k tokens
             eos_token_id  : Arrête la génération quand ce token est produit.
+            token_mask    : Fonction facultative (tokens, logits) renvoyant les candidats à exclure.
 
         Raises:
             ValueError: Si initial_tokens n'est pas [B, T] non vide.
@@ -274,6 +275,7 @@ class GPT(nn.Module):
             raise ValueError("top_k doit etre un entier positif ou None")
         if eos_token_id is not None and not 0 <= eos_token_id < self.vocab_size:
             raise ValueError("eos_token_id hors vocabulaire")
+        
         tokens = initial_tokens.clone()
         if tokens.shape[1] >= max_length:
             return tokens
@@ -285,7 +287,13 @@ class GPT(nn.Module):
                 past_kvs, pos, next_logits = self._prefill(tokens[:, -self.seq_length:])
                 finished = torch.zeros(tokens.shape[0], dtype=torch.bool, device=tokens.device)
                 while tokens.shape[1] < max_length:
-                    next_token = self._sample(next_logits, temperature, top_k)
+
+                    if token_mask is not None:
+                        blocked = token_mask(tokens, next_logits)
+                    else:
+                        blocked = None
+
+                    next_token = self._sample(next_logits, temperature, top_k, blocked=blocked)
 
                     if eos_token_id is not None:
                         next_token = torch.where(finished[:, None], eos_token_id, next_token)
@@ -314,7 +322,7 @@ class GPT(nn.Module):
 
 
     @staticmethod
-    def _sample( logits, temperature, top_k):
+    def _sample(logits, temperature, top_k, *, blocked=None):
         """
         Applique température + top-k puis sample un token.
 
@@ -322,11 +330,11 @@ class GPT(nn.Module):
             logits     : [batch_size, vocab_size]
             temperature: facteur de mise à l'échelle
             top_k      : nombre de candidats conservés
+            blocked    : masque booléen par ligne des candidats à exclure
 
         Raises:
             ValueError: Si temperature n'est pas finie ou < 0.
             ValueError: Si top_k n'est pas un entier positif ou None.
-            ValueError: Si eos_token_id n'est pas un entier entre 0 et vocab_size-1.
             ValueError: Si les logits contiennent des valeurs non finies (NaN ou Inf).
 
         Returns:
@@ -338,6 +346,10 @@ class GPT(nn.Module):
             raise ValueError("top_k invalide")
         if not torch.isfinite(logits).all():
             raise ValueError("Logits non finis pendant la generation")
+        if blocked is not None:
+            # A constraint can exhaust a tiny vocabulary. Keep that row sampleable.
+            blocked = blocked & ~blocked.all(dim=-1, keepdim=True)
+            logits = logits.masked_fill(blocked, float("-inf"))
         if temperature == 0:
             return torch.argmax(logits, dim=-1, keepdim=True)
         logits = logits / temperature

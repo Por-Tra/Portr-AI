@@ -19,7 +19,7 @@ description du script:
 
 
 """
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import hashlib
 import json
 import os
@@ -107,9 +107,18 @@ def load_token_cache(manifest, tokenizer, *, allow_empty=False):
         if payload.get("dtype") != "int32" or type(count) is not int or count < 0 or (count == 0 and not allow_empty):
             raise ValueError("dtype ou token_count invalide")
         
-        binary = Path(payload["bin_path"])
-        if not binary.is_absolute():
-            candidates = (manifest.parent / binary, ROOT_DIR / binary, manifest.parent / binary.name)
+        raw_path = payload["bin_path"]
+        binary = Path(raw_path)
+        
+        if binary.is_absolute() or PureWindowsPath(raw_path).is_absolute():
+            #& On vérifie si le fichier binaire est adjacent au manifeste, sinon on cherche dans plusieurs emplacements possibles.
+            adjacent = manifest.parent / PureWindowsPath(raw_path).name
+            if adjacent.is_file():
+                binary = adjacent
+        else:
+            parts = PureWindowsPath(raw_path).parts
+            relative = Path(*parts)
+            candidates = (manifest.parent / relative, manifest.parent / relative.name, ROOT_DIR / relative)
             binary = next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
 
         if not binary.is_file() or binary.stat().st_size != count * 4:

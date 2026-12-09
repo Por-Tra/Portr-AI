@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 import os
 import argparse
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import sys
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -44,7 +44,7 @@ from tokenizer.tokenizer import Tokenizer
 from tokenizer.normalization import FRENCH_NORMALIZATION
 from data.dataset import TextDataset, ResumableRandomSampler
 from data.sft_dataset import SFTDataset
-from data.artifacts import load_token_cache, file_identity, sha256_file
+from data.artifacts import atomic_json, load_token_cache, file_identity, sha256_file
 from training.loss import autoregressive_cross_entropy, perplexity_from_loss
 from training.optimizer import create_adamw_optimizer
 from training.train import TrainConfig, train_model
@@ -108,13 +108,14 @@ UNLIKELIHOOD_NGRAM_SIZE = 4
 UNLIKELIHOOD_WINDOW = 64
 
 #* Prepared data and artifacts
-PRETRAINING_DIR = Path("artifacts/pretraining_fr")
+ARTIFACTS_DIR = ROOT_DIR / "artifacts"
+PRETRAINING_DIR = ARTIFACTS_DIR / "pretraining_fr"
 PRETRAIN_TEXT_NORMALIZATION = FRENCH_NORMALIZATION
 PRETRAIN_TOKENIZER_SAMPLE_BYTES = 300 * 1024 * 1024
-PRETRAIN_TOKENIZER_SAMPLE_PATH = Path("data/datasets/tokenizer_sample.jsonl")
-PRETRAIN_TOKENIZER_SEED_PATH = Path("artifacts/pretraining/tokenizer/bpe_model.json")
-DATASET_JSONL_PATH = "data/datasets/train.jsonl"
-VAL_DATASET_JSONL_PATH = "data/datasets/val.jsonl"
+PRETRAIN_TOKENIZER_SAMPLE_PATH = ROOT_DIR / "data/datasets/tokenizer_sample.jsonl"
+PRETRAIN_TOKENIZER_SEED_PATH = ARTIFACTS_DIR / "pretraining/tokenizer/bpe_model.json"
+DATASET_JSONL_PATH = ROOT_DIR / "data/datasets/train.jsonl"
+VAL_DATASET_JSONL_PATH = ROOT_DIR / "data/datasets/val.jsonl"
 CHECKPOINT_DIR = str(PRETRAINING_DIR / "checkpoints")
 CHECKPOINT_NAME = "gpt_latest.pt"
 BENCHMARK_PATH = str(PRETRAINING_DIR / "training_benchmark.csv")
@@ -128,7 +129,7 @@ PREPARED_CACHE_DIR = PRETRAINING_DIR / "cache_enriched"
 PIPELINE_MODE = "resume"
 ENCODE_CORPUS_LIMIT = 0
 MAX_TOKENS_FOR_TRAIN = None
-ENCODING_CACHE_PATH = "artifacts/cache/encoded_tokens.json"
+ENCODING_CACHE_PATH = ARTIFACTS_DIR / "cache/encoded_tokens.json"
 
 #* SFT data and training configuration
 SFT_ROOT_DIR = PRETRAINING_DIR / "sft"
@@ -137,7 +138,7 @@ SFT_LOSS_NORMALIZATION = "sequences"  # Equal example weight, including short ex
 SFT_BATCH_SIZE_CUDA = 2
 SFT_GRAD_ACCUM_STEPS_CUDA = 32
 SFT_DATASET_SPLIT = "local"
-SFT_LOCAL_JSONL_PATH = "artifacts/sft/hf_training/20261117/ctx512/source.jsonl"
+SFT_LOCAL_JSONL_PATH = os.environ.get("PORTR_SFT_SOURCE") or ARTIFACTS_DIR / "sft/hf_training/20261117/ctx512/source.jsonl"
 SFT_MAX_EXAMPLES = 0   # 0 = all examples from the selected local source.
 SFT_VAL_RATIO = 0.02  # Explicit train/dev assignments in the local source take priority.
 SFT_MIN_ANSWER_TOKENS = 1
@@ -172,10 +173,11 @@ SFT_EVAL_INTERVAL = 100
 SFT_EVAL_MAX_BATCHES = None
 
 #* Inference config
-INFER_PROMPT = "bonjour je suis un LLM français nommé Portr-AI."
+INFER_PROMPT = "Au lever du jour, le village commençait à s’animer. Sur la place,"
 INFER_MAX_NEW_TOKENS = 512
 INFER_TEMPERATURE = 0.9
 INFER_TOP_K = 20
+INFER_NO_REPEAT_NGRAM_SIZE = 4
 SFT_INFER_TEMPERATURE = 0.0  # Match deterministic instruction evaluation.
 SFT_INFER_MAX_NEW_TOKENS = 128
 ENABLE_INTERACTIVE_REPROMPT = True
@@ -241,6 +243,38 @@ def _assert_no_incomplete_preparation():    #~ Vérifie si un fichier de prépar
         raise RuntimeError("Preparation pre-entrainement incomplete. Relancer l'option 2.")
 
 
+def _validate_cached_source(path, recorded, *, allow_detached):
+    """Validate local inputs or recognize provenance from a copied, existing run
+
+    Args:
+        path (str): Le chemin vers le fichier source.
+        recorded (_type_): Les informations enregistrées sur le fichier source.
+        allow_detached (_type_): Indique si les fichiers détachés sont autorisés.
+
+    Raises:
+        FileNotFoundError: Le fichier source de pre-entrainement est introuvable.
+        ValueError: Le fichier source a change depuis l'encodage.
+    """
+    path = Path(path).resolve()
+    current = file_identity(path) if path.is_file() else None
+    
+    if current is not None and current == recorded:
+        return
+    
+    if isinstance(recorded, dict):
+        original = recorded.get("path", "")
+        if PureWindowsPath(original).name == path.name:
+            if current is None and allow_detached:
+                return
+            if current is not None and current["bytes"] == recorded.get("bytes") and Path(original) != path:
+                if current["mtime_ns"] == recorded.get("mtime_ns") or allow_detached:
+                    return
+                
+    if current is None:
+        raise FileNotFoundError(f"Fichier source de pre-entrainement introuvable : {path}")
+    raise ValueError(f"Le fichier source a change depuis l'encodage : {path}")
+
+
 def _base_data_counts():
     _assert_no_incomplete_preparation()
     tokenizer = Tokenizer.load(TOKENIZER_MODEL_PATH)
@@ -250,7 +284,7 @@ def _base_data_counts():
     if set(tokenizer.get_token_to_id().values()) != set(range(VOCAB_SIZE)):
         raise ValueError(f"Le tokenizer doit contenir exactement {VOCAB_SIZE:,} IDs consecutifs.")
 
-    
+    existing_run = Path(CHECKPOINT_DIR, CHECKPOINT_NAME).is_file() or _base_model_path().is_file()
     counts = {}
     additions_manifest = (
         json.loads((PRETRAIN_ADDITIONS_DIR / "sources.json").read_text(encoding="utf-8"))
@@ -261,11 +295,12 @@ def _base_data_counts():
         manifest = PREPARED_CACHE_DIR / f"{split}_tokens.json"
         metadata = json.loads(manifest.read_text(encoding="utf-8"))
 
-        if metadata["source_file"] != file_identity(source):
-            raise ValueError(f"Le fichier source {split} a change depuis l'encodage.")
-        addition = file_identity(PRETRAIN_ADDITIONS_DIR / f"{split}.jsonl") if PRETRAIN_ADDITIONS_DIR is not None else None
-        if metadata.get("additional_source") != addition:
-            raise ValueError(f"Le fichier d'ajouts {split} a change depuis l'encodage.")
+        _validate_cached_source(source, metadata["source_file"], allow_detached=existing_run)
+        addition = metadata.get("additional_source")
+        if PRETRAIN_ADDITIONS_DIR is not None:
+            _validate_cached_source(PRETRAIN_ADDITIONS_DIR / f"{split}.jsonl", addition, allow_detached=existing_run)
+        elif addition is not None:
+            raise ValueError(f"Le cache {split} contient des ajouts absents de la configuration.")
         if additions_manifest is not None and (
             additions_manifest["outputs"][split] != addition
             or additions_manifest["contract"]["base"][split] != metadata["source_file"]
@@ -341,8 +376,16 @@ def _active_sft_run():
     if not SFT_ACTIVE_RUN_PATH.exists():
         return None
     try:
-        run_dir = Path(json.loads(SFT_ACTIVE_RUN_PATH.read_text(encoding="utf-8"))["run_dir"]).resolve()
-        if not run_dir.is_relative_to(SFT_RUNS_DIR.resolve()) or run_dir == SFT_RUNS_DIR.resolve():
+        saved = json.loads(SFT_ACTIVE_RUN_PATH.read_text(encoding="utf-8"))["run_dir"]
+        run_dir = (SFT_ACTIVE_RUN_PATH.parent / saved).resolve()
+        runs_dir = SFT_RUNS_DIR.resolve()
+        legacy_parts = PureWindowsPath(saved).parts
+        
+        if (not run_dir.is_relative_to(runs_dir) and len(legacy_parts) >= 3 and legacy_parts[-2] == runs_dir.name and PureWindowsPath(saved).is_absolute()):
+            relocated = (runs_dir / legacy_parts[-1]).resolve()
+            if relocated.is_dir():
+                run_dir = relocated
+        if not run_dir.is_relative_to(runs_dir) or run_dir == runs_dir:
             raise ValueError("run en dehors du repertoire SFT")
         return run_dir
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -351,10 +394,9 @@ def _active_sft_run():
 
 def _activate_sft_run(run_dir):
     """Select a fresh run before training so an interruption can be resumed."""
-    SFT_ACTIVE_RUN_PATH.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = SFT_ACTIVE_RUN_PATH.with_suffix(".json.tmp")
-    temporary_path.write_text(json.dumps({"run_dir": str(run_dir.resolve())}, indent=2), encoding="utf-8")
-    os.replace(temporary_path, SFT_ACTIVE_RUN_PATH)
+    relative = run_dir.resolve().relative_to(SFT_RUNS_DIR.resolve())
+    saved = SFT_RUNS_DIR.relative_to(SFT_ACTIVE_RUN_PATH.parent) / relative
+    atomic_json(SFT_ACTIVE_RUN_PATH, {"run_dir": saved.as_posix()})
 
 
 def _print_project_status():    #~ Affiche l'état du projet, y compris les informations sur le vocabulaire, le contexte, les checkpoints et la disponibilité des données.
@@ -379,13 +421,20 @@ def _print_project_status():    #~ Affiche l'état du projet, y compris les info
 def _prepare_pretraining_data() -> None:
     from prepare_data import prepare_local_dataset
 
-    if _base_data_ready():
+    try:
+        counts = _base_data_counts()
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        if Path(CHECKPOINT_DIR, CHECKPOINT_NAME).exists() or _base_model_path().exists():
+            raise RuntimeError(f"Restaurer le corpus de ce run ou choisir un nouveau repertoire. {exc}") from exc
+    else:
         print("[main] Le corpus est deja pret.")
+        print(f"[main] Tokens disponibles : train={counts['train']:,} | val={counts['val']:,}")
         return
-    if Path(CHECKPOINT_DIR, CHECKPOINT_NAME).exists() or _base_model_path().exists():
-        raise RuntimeError("Ce run utilise deja le corpus configure. Restaurer ses donnees ou choisir un nouveau repertoire.")
 
     train_path, val_path = Path(DATASET_JSONL_PATH), Path(VAL_DATASET_JSONL_PATH)
+    for path in (train_path, val_path):
+        if not path.is_file():
+            raise FileNotFoundError(f"Fichier source introuvable : {path}. Restaurer les JSONL ou les caches du run.")
     additions = None
     if PRETRAIN_ADDITIONS_DIR is not None:
         from data.corpus_additions import prepare_additions
@@ -408,6 +457,15 @@ def _prepare_sft_data():
     import prepare_sft_data
     _assert_no_incomplete_preparation()
 
+    local_path = Path(SFT_LOCAL_JSONL_PATH).expanduser() if SFT_LOCAL_JSONL_PATH else None
+    if local_path is not None:
+        local_path = ROOT_DIR / local_path
+    if SFT_DATASET_SPLIT == "local" and (local_path is None or not local_path.is_file()):
+        raise FileNotFoundError(
+            f"Source JSONL SFT introuvable : {local_path}. "
+            "Restaurer ce fichier ou renseigner PORTR_SFT_SOURCE avec le chemin du JSONL."
+        )
+
     print("[main] preparation du dataset SFT")
     prepare_sft_data.prepare(argparse.Namespace(
         list_sources=False,
@@ -424,8 +482,9 @@ def _prepare_sft_data():
         identity_repeat=SFT_IDENTITY_REPEAT,
         seed=SFT_PREPARE_SEED,
         out_prefix=SFT_OUT_PREFIX,
-        no_update_tokenizer=False,
-        local_jsonl=Path(SFT_LOCAL_JSONL_PATH) if SFT_LOCAL_JSONL_PATH else None
+        no_update_tokenizer=_base_model_path().exists() or Path(CHECKPOINT_DIR, CHECKPOINT_NAME).exists(),
+        local_jsonl=local_path,
+        resolve_tokenized_collisions=True,
     ))
 
 
@@ -1039,7 +1098,8 @@ def _run_inference(model: GPT, tokenizer_model, device: torch.device, use_sft_te
         temperature=SFT_INFER_TEMPERATURE if use_sft_template else INFER_TEMPERATURE,
         top_k=INFER_TOP_K,
         device=device,
-        use_sft_template=use_sft_template
+        use_sft_template=use_sft_template,
+        no_repeat_ngram_size=INFER_NO_REPEAT_NGRAM_SIZE,
     )
 
     print("[main] inference done")
@@ -1117,7 +1177,8 @@ def _interactive_reprompt_loop(model: GPT, tokenizer_model, device: torch.device
                 temperature=SFT_INFER_TEMPERATURE if use_sft_template else INFER_TEMPERATURE,
                 top_k=INFER_TOP_K,
                 device=device,
-                use_sft_template=use_sft_template
+                use_sft_template=use_sft_template,
+                no_repeat_ngram_size=INFER_NO_REPEAT_NGRAM_SIZE,
             )
         except Exception as exc:
             print(f"[reprompt] erreur: {exc}")
@@ -1141,7 +1202,7 @@ def _train_pretraining_action(device: torch.device, fresh: bool = False):
         _base_data_counts()
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
         raise RuntimeError(f"Donnees de pre-entrainement indisponibles. Lancer l'option 2. {exc}") from exc
-    if not _check_dataset_quality(DATASET_JSONL_PATH):
+    if Path(DATASET_JSONL_PATH).is_file() and not _check_dataset_quality(DATASET_JSONL_PATH):
         print("[main] controle qualite du dataset echoue")
         return None
 

@@ -60,7 +60,7 @@ def prompt_key(example):
     return tuple(x[:start + 1])
 
 
-def split_prompt_groups(examples, val_ratio, seed, group_ids=None, reserved_prompts=(), split_ids=None):
+def split_prompt_groups(examples, val_ratio, seed, group_ids=None, reserved_prompts=(), split_ids=None, *, resolve_tokenized_collisions=False):
     """Deduplicate pairs and keep every prompt (and declared task) in one split.
 
     Optional local-data group IDs can also keep paraphrases of one task together.
@@ -81,18 +81,29 @@ def split_prompt_groups(examples, val_ratio, seed, group_ids=None, reserved_prom
         raise ValueError("Les splits locaux doivent tous etre train, dev ou val")
     groups, owners, seen = {}, {}, set()
     assignments = {}
-    duplicates = 0
+    records = []
     for example, declared, split in zip(examples, group_ids, split_ids):
         key = prompt_key(example)
         group = ("task", str(declared)) if declared is not None else ("prompt", key)
-        if key in owners and owners[key] != group:
-            raise ValueError("Une meme question est affectee a plusieurs groupes")
-        owners[key] = group
         if explicit:
             split = "val" if split in ("dev", "val") else "train"
             if group in assignments and assignments[group] != split:
                 raise ValueError("Un groupe local traverse train et val")
             assignments[group] = split
+        owner = owners.setdefault(key, group)
+        if owner != group:
+            if not (explicit and resolve_tokenized_collisions):
+                raise ValueError("Une meme question est affectee a plusieurs groupes")
+            # Keep validation examples when a new tokenizer collapses two groups.
+            if (split != "val", group) < (assignments[owner] != "val", owner):
+                owners[key] = group
+        records.append((example, key, group))
+
+    duplicates = collisions = 0
+    for example, key, group in records:
+        if owners[key] != group:
+            collisions += 1
+            continue
         pair = (tuple(example[0]), tuple(example[1]))
         if pair in seen:
             duplicates += 1
@@ -111,8 +122,9 @@ def split_prompt_groups(examples, val_ratio, seed, group_ids=None, reserved_prom
             raise ValueError("Les splits locaux train et val doivent etre non vides")
         return train, val, {"strategy": SPLIT_STRATEGY, "explicit_splits": True,
             "duplicates_removed": duplicates, "prompt_overlap": 0,
-            "train_groups": sum(s == "train" for s in assignments.values()),
-            "val_groups": sum(s == "val" for s in assignments.values())}
+            "tokenized_collisions_removed": collisions,
+            "train_groups": sum(assignments[g] == "train" for g in groups),
+            "val_groups": sum(assignments[g] == "val" for g in groups)}
     keys = [key for key in groups if key not in reserved]
     random.Random(seed).shuffle(keys)
     target = max(1, round(sum(map(len, groups.values())) * val_ratio))
@@ -366,6 +378,10 @@ def prepare(args: argparse.Namespace):
         raise ValueError("--identity-repeat doit etre >= 0")
 
     local_path = getattr(args, "local_jsonl", None)
+    if args.split == "local" and not local_path:
+        raise ValueError("Le split local exige --local-jsonl avec le chemin du fichier source.")
+    if local_path and not Path(local_path).is_file():
+        raise FileNotFoundError(f"Source JSONL SFT introuvable : {Path(local_path).resolve()}")
     dataset = list(local_records(local_path)) if local_path else load_dataset(DATASET_NAME, split=args.split)
 
     if args.list_sources:
@@ -467,7 +483,10 @@ def prepare(args: argparse.Namespace):
 
     train, val, split_stats = split_prompt_groups(
         examples, args.val_ratio, args.seed, group_ids,
-        reserved_prompts={prompt_key(example) for example in identity_examples}, split_ids=split_ids)
+        reserved_prompts={prompt_key(example) for example in identity_examples}, split_ids=split_ids,
+        resolve_tokenized_collisions=getattr(args, "resolve_tokenized_collisions", False))
+    if split_stats.get("tokenized_collisions_removed"):
+        rejects["collision_groupes_tokenises"] += split_stats["tokenized_collisions_removed"]
     for example in identity_examples:
         train.extend([example] * args.identity_repeat)
     rng.shuffle(train)

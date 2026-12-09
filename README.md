@@ -254,6 +254,7 @@ These are not full training-run estimates; setup and limitations are in the link
 | `INFER_MAX_NEW_TOKENS` | 512 | Maximum generated tokens |
 | `INFER_TEMPERATURE` | 0.9 | Sampling temperature |
 | `INFER_TOP_K` | 20 | Top-k sampling |
+| `INFER_NO_REPEAT_NGRAM_SIZE` | 4 | Block repeated token n-grams and runs of more than three identical `.`, `!` or `?` tokens in base and SFT decoding |
 
 **Corpus collection** (`prepare_data.py`)
 
@@ -475,6 +476,13 @@ Le manager propose des actions distinctes : `1` état, `2` préparation de la ba
 `10` nouveau SFT depuis la base dans un dossier isolé.
 Lorsque les données sont prêtes, choisir **4** pour démarrer le pré-entraînement.
 
+Pour transférer une base entraînée, copier le dossier `artifacts/pretraining_fr/`
+avec son tokenizer, ses poids et ses caches. L'option 2 peut réutiliser les
+caches transférés avec le modèle même si les JSONL d'origine sont restés sur la
+machine d'entraînement. Pour l'option 5, copier également le fichier
+`artifacts/sft/hf_training/20261117/ctx512/source.jsonl` ou indiquer son chemin dans
+la variable d'environnement `PORTR_SFT_SOURCE`.
+
 Une reprise exige un checkpoint compatible. Les nouveaux checkpoints conservent
 le contrat du run, l'empreinte du tokenizer et les états aléatoires CPU/CUDA.
 L'accumulation des gradients et les moyennes de loss sont pondérées par le nombre
@@ -526,8 +534,8 @@ génération sont dans `artifacts/sft/repairs/20261116/`. Ces tests portent sur 
 consignes simples ; ils ne valident pas un assistant généraliste ni le calcul.
 L'option 8 ouvre directement la saisie d'une question. Le décodage SFT utilise
 une température de 0 et une limite de 128 nouveaux tokens, configurables par
-`SFT_INFER_TEMPERATURE` et `SFT_INFER_MAX_NEW_TOKENS`. Les réglages de génération
-du modèle de base restent indépendants.
+`SFT_INFER_TEMPERATURE` et `SFT_INFER_MAX_NEW_TOKENS`. Les options 7 et 8
+utilisent le même filtre anti-répétition, réglé par `INFER_NO_REPEAT_NGRAM_SIZE`.
 
 ### Visualiser les embeddings du modèle
 
@@ -683,6 +691,7 @@ d'un run complet ; protocole et limites figurent dans la documentation liée.
 | `INFER_MAX_NEW_TOKENS` | 512 | Nombre maximal de tokens générés |
 | `INFER_TEMPERATURE` | 0.9 | Température d'échantillonnage |
 | `INFER_TOP_K` | 20 | Échantillonnage top-k |
+| `INFER_NO_REPEAT_NGRAM_SIZE` | 4 | Bloque les n-grammes répétés et les suites de plus de trois `.`, `!` ou `?` identiques pour la base et le SFT |
 
 **Collecte d'un corpus** (`prepare_data.py`)
 

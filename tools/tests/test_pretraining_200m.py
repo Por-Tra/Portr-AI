@@ -222,6 +222,48 @@ class Pretraining200MTests(unittest.TestCase):
                     source.write("\n")
                 self.assertFalse(main._base_data_ready())
 
+    def test_imported_run_reads_transferred_cache_without_raw_corpus(self):
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            train, val = root / "train.jsonl", root / "val.jsonl"
+            for path, text in ((train, "Un texte français pour le corpus."), (val, "Une autre phrase française.")):
+                path.write_text(json.dumps({"text": text}) + "\n", encoding="utf-8")
+            tokenizer = Tokenizer(normalization=FRENCH_NORMALIZATION)
+            tokenizer.train(["Un texte français pour le corpus. Une autre phrase française."] * 4, 36)
+            bpe_path = root / "bpe_model.json"
+            tokenizer.save(bpe_path)
+            old_cache = root / "old_cache"
+            prepare_data.prepare_local_dataset(
+                train, val, old_cache, bpe_path, tokenizer.vocab_size(), 2,
+                sample_path=train, sample_bytes=1000, seed_tokenizer_path=root / "missing",
+                normalization=FRENCH_NORMALIZATION,
+            )
+            for split in ("train", "val"):
+                manifest = old_cache / f"{split}_tokens.json"
+                payload = json.loads(manifest.read_text(encoding="utf-8"))
+                payload["bin_path"] = f"J:/remote/cache/{split}_tokens.bin"
+                payload["source_file"]["path"] = f"J:/remote/data/{split}.jsonl"
+                manifest.write_text(json.dumps(payload), encoding="utf-8")
+            cache_dir = root / "cache"
+            shutil.copytree(old_cache, cache_dir)
+            train.unlink()
+            val.unlink()
+
+            model_dir = root / "models"
+            model_dir.mkdir()
+            with patch.multiple(
+                main, VOCAB_SIZE=tokenizer.vocab_size(), SEQ_LENGTH=2, DATASET_JSONL_PATH=train,
+                VAL_DATASET_JSONL_PATH=val, PREPARED_CACHE_DIR=cache_dir, TOKENIZER_MODEL_PATH=bpe_path,
+                CHECKPOINT_DIR=root / "checkpoints", FINAL_MODEL_DIR=model_dir, PRETRAIN_ADDITIONS_DIR=None,
+            ):
+                self.assertFalse(main._base_data_ready())
+                main._base_model_path().touch()
+                self.assertTrue(main._base_data_ready())
+                (cache_dir / "val_tokens.bin").write_bytes(b"\0")
+                self.assertFalse(main._base_data_ready())
+
 
 if __name__ == "__main__":
     unittest.main()
