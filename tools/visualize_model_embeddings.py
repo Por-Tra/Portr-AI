@@ -26,7 +26,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import html
-import io
 import json
 import os
 from pathlib import Path
@@ -46,6 +45,9 @@ if str(ROOT) not in sys.path:
 from model.gpt_model import GPT
 from tokenizer.tokenizer import Tokenizer
 import main as pipeline
+
+
+DEFAULT_MAX_POINTS = {2: 2000, 3: 1000}
 
 
 def resolve_model(selection: str) -> Path:
@@ -69,10 +71,18 @@ def resolve_model(selection: str) -> Path:
 
 
 def load_weights(path: Path, tokenizer: Tokenizer):
-    # One immutable byte snapshot: an active training job may replace the file.
-    content = path.read_bytes()
-    digest = hashlib.sha256(content).hexdigest()
-    payload = torch.load(io.BytesIO(content), map_location="cpu", weights_only=True)
+    # Training publishes checkpoints with os.replace. Hash and load the same
+    # open file so the digest still describes the weights after a replacement.
+    digest = hashlib.sha256()
+    with path.open("rb") as checkpoint:
+        initial = os.fstat(checkpoint.fileno())
+        for chunk in iter(lambda: checkpoint.read(1024 * 1024), b""):
+            digest.update(chunk)
+        checkpoint.seek(0)
+        payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        final = os.fstat(checkpoint.fileno())
+        if (initial.st_size, initial.st_mtime_ns) != (final.st_size, final.st_mtime_ns):
+            raise ValueError("Le fichier de poids a été modifié pendant sa lecture")
     state = payload.get("model_state_dict", payload)
     weights = state.get("embedding.token_emb.weight")
     if not isinstance(weights, torch.Tensor) or weights.ndim != 2:
@@ -83,7 +93,7 @@ def load_weights(path: Path, tokenizer: Tokenizer):
         raise ValueError("Tokenizer incompatible avec le modele sauvegarde")
     if set(range(vocab_size)) - tokenizer.get_id_to_token().keys():
         raise ValueError("Certains IDs du modele n'ont pas de token dans ce tokenizer")
-    return payload, state, digest
+    return payload, state, digest.hexdigest()
 
 
 def model_from_snapshot(payload, device):
@@ -207,7 +217,9 @@ def safe_json(value) -> str:
 
 def write_viewer(path, rows, indices, coordinates, neighbors, scores, metadata):
     dims = coordinates.shape[1]
-    trace_class = go.Scattergl if dims == 2 else go.Scatter3d
+    trace_class = go.Scatter3d if dims == 3 else (
+        go.Scatter if len(indices) <= DEFAULT_MAX_POINTS[2] else go.Scattergl
+    )
     figure = go.Figure()
     palette = ["#3178b5", "#17a398", "#8b6bb1", "#d19132", "#687a8d", "#c25a7c"]
     groups = list(dict.fromkeys(rows[int(i)]["group"] for i in indices))
@@ -227,7 +239,7 @@ def write_viewer(path, rows, indices, coordinates, neighbors, scores, metadata):
             options["z"] = []
         figure.add_trace(trace_class(**options, mode="markers", name=name, showlegend=False,
             marker={"size": size if dims == 2 else size / 2, "color": color, "line": {"color": "white", "width": 1}},
-            hoverinfo="skip"))
+            hoverinfo="none"))
     figure.update_layout(template="plotly_white", margin={"l": 45, "r": 20, "t": 20, "b": 45},
         paper_bgcolor="#ffffff", plot_bgcolor="#ffffff", font={"family": "Segoe UI, sans-serif", "color": "#526476"},
         legend={"orientation": "h", "y": -.13}, uirevision="embeddings")
@@ -238,7 +250,10 @@ def write_viewer(path, rows, indices, coordinates, neighbors, scores, metadata):
         figure.update_layout(scene={f"{a}axis": {"title": f"Axe {i + 1}"} for i, a in enumerate("xyz")})
     chart = figure.to_html(full_html=False, include_plotlyjs=True, div_id="embedding-map",
         config={"responsive": True, "displaylogo": False, "scrollZoom": True}, default_height="100%")
-    data = {"rows": rows, "indices": indices.tolist(), "coordinates": coordinates.tolist(),
+    included = set(indices.tolist())
+    included.update(index for group in neighbors for index in group)
+    data = {"rows": {i: rows[i] for i in sorted(included)}, "total": len(rows),
+            "indices": indices.tolist(), "coordinates": coordinates.tolist(),
             "neighbors": neighbors, "scores": scores, "dims": dims, "baseTraces": base_traces}
     title = {"tokens": "Embeddings des tokens", "positions": "Embeddings des positions",
              "contextual": "Representations dans le contexte"}[metadata["kind"]]
@@ -251,6 +266,7 @@ def write_viewer(path, rows, indices, coordinates, neighbors, scores, metadata):
         "{{COUNT}}": f"{len(indices):,}".replace(",", " "), "{{TOTAL}}": str(len(rows)),
         "{{FEATURES}}": str(metadata["features"]), "{{CONTEXT}}": str(metadata["context"]),
         "{{PROJECTION}}": html.escape(projection), "{{CHART}}": chart, "{{DATA}}": safe_json(data),
+        "{{INTERACTION}}": (ROOT / "docs/embedding-interaction.js").read_text(encoding="utf-8"),
         "{{CHECKPOINT}}": html.escape(metadata["checkpoint"]),
         "{{SNAPSHOT}}": html.escape(metadata.get("checkpoint_sha256", "non disponible")),
         "{{NORMALIZED}}": "Vecteurs normalises L2" if metadata["normalize"] else "Vecteurs bruts"}
@@ -270,7 +286,8 @@ def parse_args(argv=None):
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu", help="Encodage contextual seulement")
     parser.add_argument("--method", choices=("pca", "umap"), default="pca")
     parser.add_argument("--dims", type=int, choices=(2, 3), default=2)
-    parser.add_argument("--max-points", type=int, default=0, help="0 = tous; sinon echantillon uniforme reproductible")
+    parser.add_argument("--max-points", type=int,
+                        help="Limite d'affichage (defaut: 2000 en 2D, 1000 en 3D; 0 = tous)")
     parser.add_argument("--neighbors", type=int, default=10, help="Nombre de voisins cosinus, entre 1 et 30")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--normalize", action=argparse.BooleanOptionalAction, default=True)
@@ -278,6 +295,8 @@ def parse_args(argv=None):
     parser.add_argument("--export-vectors", action="store_true", help="Sauvegarde aussi les vecteurs affiches en NPZ")
     parser.add_argument("--open", action="store_true", help="Ouvre le HTML dans le navigateur")
     args = parser.parse_args(argv)
+    if args.max_points is None:
+        args.max_points = DEFAULT_MAX_POINTS[args.dims]
     if not 1 <= args.neighbors <= 30:
         parser.error("--neighbors doit etre compris entre 1 et 30")
     if args.max_points < 0:
@@ -327,7 +346,7 @@ def main(argv=None):
     label = args.model.upper() if args.model in ("base", "sft") else checkpoint.stem
     selection = payload.get("selection") or {}
     metadata = {"checkpoint": str(checkpoint), "checkpoint_sha256": digest,
-        "snapshot_policy": "Single byte snapshot read before extracting vectors; source file may later change",
+        "snapshot_policy": "Digest and weights read from the same open checkpoint file",
         "model_selection": {key: selection[key] for key in ("criterion", "epoch", "step", "val_loss") if key in selection},
         "tokenizer": str(args.tokenizer.resolve()), "tokenizer_fingerprint": tokenizer.fingerprint(vocab_size=state['embedding.token_emb.weight'].shape[0]),
         "fingerprint_verified": bool(payload.get("tokenizer_fingerprint")),

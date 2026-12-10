@@ -125,21 +125,28 @@ class ModelEmbeddingTests(unittest.TestCase):
         self.assertEqual(json.loads(encoded)['token'], malicious)
         rows = [{'id': i, 'token': token, 'group': 'Lettres', 'norm': 1.0}
                 for i, token in enumerate([malicious, 'chat', 'chien', 'bleu'])]
-        coordinates = np.arange(8, dtype=np.float32).reshape(4,2)
+        coordinates = np.arange(4, dtype=np.float32).reshape(2, 2)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'view.html'
-            write_viewer(path, rows, np.arange(4), coordinates, [[1],[0],[1],[2]], [[.5]]*4,
+            write_viewer(path, rows, np.array([0, 3]), coordinates, [[1], [0]], [[.5]]*2,
                 {'kind':'tokens','method':'pca','model_label':'SFT','features':8,'context':16,
                  'checkpoint':'model.pt','normalize':True})
             page = path.read_text(encoding='utf-8')
             match = re.search(r'<script id="embedding-data" type="application/json">(.*?)</script>', page, re.S)
-            self.assertEqual(json.loads(match[1])['rows'][0]['token'], malicious)
+            data = json.loads(match[1])
+            self.assertEqual(data['rows']['0']['token'], malicious)
+            self.assertEqual(data['rows']['1']['token'], 'chat')  # Neighbor outside the plot.
+            self.assertNotIn('2', data['rows'])
+            self.assertEqual(data['total'], 4)
             self.assertNotIn('<script src=', page)
             self.assertIn('plotly.js', page)
             self.assertEqual(json.loads(match[1])['neighbors'][0], [1])
 
     def test_cli_defaults_to_active_sft_and_accepts_checkpoint_alias(self):
         self.assertEqual(parse_args([]).model, 'sft')
+        self.assertEqual(parse_args([]).max_points, 2000)
+        self.assertEqual(parse_args(['--dims', '3']).max_points, 1000)
+        self.assertEqual(parse_args(['--max-points', '0']).max_points, 0)
         self.assertEqual(parse_args(['--checkpoint', 'custom.pt']).model, 'custom.pt')
 
 

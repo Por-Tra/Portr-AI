@@ -11,13 +11,12 @@ auteur : @ChatGPT (LLM)
 
 File name : visualize_embeddings.py
 
-Visualisation des embeddings de artifacts/models/gpt_final_state.pt avec
-tokenizer/token/bpe_model.json.
+Visualisation des embeddings de la base avec son tokenizer BPE.
 
 Exemples :
     python visualize_embeddings.py
     python visualize_embeddings.py --method umap --dims 2
-    python visualize_embeddings.py --method pca --dims 3 --max-points 5000
+    python visualize_embeddings.py --method pca --dims 3
 
 Dépendances :
     pip install torch numpy scikit-learn plotly
@@ -32,39 +31,48 @@ from pathlib import Path
 
 import numpy as np
 import torch
-import plotly.express as px
 import plotly.graph_objects as go
 from sklearn.decomposition import PCA
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PRETRAINING_ROOT = PROJECT_ROOT / "artifacts/pretraining_fr"
 
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Visualise les embeddings des tokens.")
     parser.add_argument(
         "--checkpoint",
-        default=str(PROJECT_ROOT / "artifacts/pretraining_fr/models/gpt_final_state.pt"),
+        default=str(PRETRAINING_ROOT / "models/gpt_final_state.pt"),
                         help="Chemin du checkpoint PyTorch.")
     parser.add_argument(
         "--tokenizer",
-        default=str(PROJECT_ROOT / "tokenizer/token/bpe_model.json"),
                         help="Chemin du tokenizer BPE JSON.")
     parser.add_argument("--method", choices=["pca", "umap"], default="pca",
                         help="Méthode de réduction de dimension (défaut : PCA).")
     parser.add_argument("--dims", type=int, choices=[2, 3], default=2,
                         help="Projection en 2D ou en 3D.")
-    parser.add_argument("--max-points", type=int, default=16000,
-                        help="Nombre maximal de tokens à afficher (défaut : tous).")
+    parser.add_argument("--max-points", type=int,
+                        help="Limite d'affichage (défaut : 2000 en 2D, 1000 en 3D ; 0 = tous).")
     parser.add_argument("--output", default=None,
                         help="Fichier HTML de sortie.")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.max_points is None:
+        args.max_points = 2000 if args.dims == 2 else 1000
+    if args.max_points < 0:
+        parser.error("--max-points doit être positif ou nul")
+    return args
 
 
 def main():
     args = parse_args()
-    checkpoint_path = Path(args.checkpoint)
-    tokenizer_path = Path(args.tokenizer)
+    checkpoint_path = Path(args.checkpoint).resolve()
+    if args.tokenizer:
+        tokenizer_path = Path(args.tokenizer)
+    elif checkpoint_path.is_relative_to(PRETRAINING_ROOT.resolve()):
+        tokenizer_path = PRETRAINING_ROOT / "tokenizer/bpe_model.json"
+    else:
+        tokenizer_path = PROJECT_ROOT / "tokenizer/token/bpe_model.json"
 
     if not checkpoint_path.exists():
         raise FileNotFoundError(f"Checkpoint introuvable : {checkpoint_path}")
@@ -116,7 +124,7 @@ def main():
             f"{embeddings.shape[0]} vecteurs."
         )
 
-    n = min(max(1, args.max_points), len(tokens))
+    n = min(args.max_points or len(tokens), len(tokens))
     if n < args.dims:
         raise ValueError("Nombre de points insuffisant pour la dimension de projection demandee")
 
@@ -152,8 +160,9 @@ def main():
     output = args.output or f"embeddings_{args.method}_{args.dims}d.html"
 
     if args.dims == 2:
+        trace_class = go.Scatter if n <= 2000 else go.Scattergl
         fig = go.Figure(
-            data=go.Scattergl(
+            data=trace_class(
                 x=coords[:, 0],
                 y=coords[:, 1],
                 mode="markers",
@@ -200,7 +209,18 @@ def main():
         hovermode="closest",
         margin=dict(l=20, r=20, t=60, b=20),
     )
-    fig.write_html(output, include_plotlyjs=True)
+    interaction = (PROJECT_ROOT / "docs/embedding-interaction.js").read_text(encoding="utf-8")
+    selection = """
+const embeddingChart = document.getElementById('{plot_id}');
+const selectionStatus = document.createElement('p');
+selectionStatus.setAttribute('role', 'status');
+selectionStatus.textContent = 'Clique sur un point pour afficher son token.';
+embeddingChart.before(selectionStatus);
+bindEmbeddingSelection(embeddingChart, DIMENSIONS, (index, token) => {
+  selectionStatus.textContent = 'Token sélectionné : ' + token + ' (#' + index + ')';
+});
+""".replace("DIMENSIONS", str(args.dims))
+    fig.write_html(output, include_plotlyjs=True, post_script=interaction + selection)
     print(f"Terminé ! Ouvre ce fichier dans ton navigateur : {Path(output).resolve()}")
 
 

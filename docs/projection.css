@@ -32,3 +32,16 @@ input:focus, button:focus-visible { outline: 2px solid #b09900; outline-offset: 
 .result:hover, .neighbor:hover { background: #ecf52a; }
 .neighbor:disabled { opacity: .7; cursor: default; }
 .neighbor:disabled:hover { background: white; }
+
+.archive-projection .archive-plot { height: calc(100dvh - 44px); width: 100%; }
+.archive-selection {
+  display: grid;
+  align-content: center;
+  height: 44px;
+  margin: 0;
+  padding: 0 16px;
+  background: #ecf52a;
+  border-bottom: 1px solid #101010;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
