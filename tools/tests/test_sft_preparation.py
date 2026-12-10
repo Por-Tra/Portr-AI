@@ -51,6 +51,16 @@ class SFTPreparationTests(unittest.TestCase):
         self.assertEqual([v for v in y if v != -100], [ord("4"), 3])
         self.assertEqual(x[y.index(ord("4"))], 2)
 
+    def test_retokenization_collision_preserves_the_explicit_holdout(self):
+        rows = [example("Q", "A"), example("Q", "B"), example("R", "C")]
+        train, val, stats = prep.split_prompt_groups(
+            rows, .1, 42, ["train-task", "val-task", "train-task"], split_ids=["train", "dev", "train"],
+            resolve_tokenized_collisions=True,
+        )
+        self.assertEqual(train, rows[2:])
+        self.assertEqual(val, rows[1:2])
+        self.assertEqual(stats["tokenized_collisions_removed"], 1)
+
     def test_group_split_never_shares_a_question_with_another_answer(self):
         examples = [example("Q", "A"), example("Q", "B"), example("R", "C"), example("S", "D")]
         train, val, stats = prep.split_prompt_groups(examples, .3, 42)

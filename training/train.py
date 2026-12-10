@@ -47,7 +47,7 @@ class TrainConfig:
     resume_from_checkpoint: bool = True
     checkpoint_every_steps: int = 200        #& en optimizer steps
     save_final_model_state: bool = True
-    save_best_model_state: bool = False  # SFT may select by validation; base behavior stays unchanged.
+    save_best_model_state: bool = False
     loss_normalization: str = "supervised_tokens"
     final_model_dir: str = "artifacts/models"
     final_model_name: str = "gpt_final_state.pt"
@@ -81,6 +81,7 @@ class TrainConfig:
                                                             #& la pénalisation (ex: padding, prompt, etc.)
     tokenizer_fingerprint: str | None = None
     data_identity: dict = field(default_factory=dict)
+    data_sources: list[dict] = field(default_factory=list)
 
     def __post_init__(self):
         _unlikelihood_settings(self)
@@ -438,6 +439,8 @@ def save_final_model_state(model: torch.nn.Module, final_model_path: Path, devic
         },
     }
     if selection is not None: payload["selection"] = selection
+    if config.data_sources:
+        payload["data_sources"] = config.data_sources
 
     _atomic_save(_to_cpu_snapshot(payload), final_model_path)
 
@@ -731,7 +734,7 @@ def training_benchmark(epoch, batch,step, loss, LR, grad_norm, elapsed_seconds=N
 #* ---------------------------------------------------------------------------
 
 def train_model(model: torch.nn.Module, dataloader, optimizer: torch.optim.Optimizer,
-                 loss_fn, config: TrainConfig, val_dataloader=None, eval_loss_fn=None):
+                 loss_fn, config: TrainConfig, val_dataloader=None, eval_loss_fn=None, *, full_val_dataloader=None):
     """ Entraîne le modèle sur les données fournies, avec support pour l'AMP, le checkpointing, et la validation.
 
     Args:
@@ -798,6 +801,12 @@ def train_model(model: torch.nn.Module, dataloader, optimizer: torch.optim.Optim
     run_contract["precision"] = {"use_amp": use_amp, "dtype": str(amp_dtype) if use_amp else "float32"}
     if config.save_best_model_state:
         run_contract["model_selection"] = "best_validation_ce_v1"
+    if full_val_dataloader is not None:
+        run_contract["validation"] = {
+            "periodic_batches": len(val_dataloader) if val_dataloader is not None else 0,
+            "max_periodic_batches": config.eval_max_batches,
+            "full_batches": len(full_val_dataloader),
+        }
     #& GradScaler uniquement utile en fp16 (bf16 a la même plage que fp32)
     scaler = torch.amp.GradScaler(device.type, enabled=use_amp and amp_dtype == torch.float16)
 
@@ -887,6 +896,41 @@ def train_model(model: torch.nn.Module, dataloader, optimizer: torch.optim.Optim
         )
         print(f"[eval] {tag} step={global_step} val_loss={val_loss:.4f} val_ppl={ppl:.2f}")
 
+    def _run_full_eval():
+        wait_for_pending_checkpoint()
+        latest_state = None
+        selection_step = global_step
+        if best_selection is not None:
+            selection_step = best_selection["step"]
+            if selection_step != global_step:
+                latest_state = _to_cpu_snapshot(model.state_dict())
+                best_payload = torch.load(final_model_path, map_location="cpu", weights_only=True)
+                model.load_state_dict(best_payload["model_state_dict"])
+                del best_payload
+
+        try:
+            print(f"[eval] validation complete du modele au pas {selection_step}")
+            loss = evaluate(model, full_val_dataloader, eval_loss_fn, device, use_amp, amp_dtype)
+            history["full_val_loss"] = loss
+            if best_selection is not None:
+                best_selection["full_val_loss"] = loss
+                save_final_model_state(model, final_model_path, device, config, selection=best_selection)
+            training_benchmark(
+                epoch=epoch + 1,
+                batch=0,
+                step=selection_step,
+                loss=None,
+                val_loss=loss,
+                LR=last_learning_rate,
+                grad_norm=last_grad_norm,
+                event="validation_full",
+                path=config.benchmark_path,
+            )
+            print(f"[eval] full step={selection_step} val_loss={loss:.4f} val_ppl={math.exp(min(loss, 50)):.2f}")
+        finally:
+            if latest_state is not None:
+                model.load_state_dict(latest_state)
+
     # * Boucle d'entraînement *
     for epoch in range(start_epoch, config.epochs):
         skip = resume_batch if epoch == start_epoch else 0
@@ -975,7 +1019,9 @@ def train_model(model: torch.nn.Module, dataloader, optimizer: torch.optim.Optim
                 )
                 global_step += int(did_update)
 
-                if did_update and config.checkpoint_every_steps > 0 and global_step % config.checkpoint_every_steps == 0:
+                finalize_epoch = full_val_dataloader is not None and batch_idx + 1 == steps_per_epoch
+                if (did_update and not finalize_epoch and config.checkpoint_every_steps > 0
+                        and global_step % config.checkpoint_every_steps == 0):
                     save_checkpoint(
                         model=model,
                         optimizer=optimizer,
@@ -995,7 +1041,7 @@ def train_model(model: torch.nn.Module, dataloader, optimizer: torch.optim.Optim
                     )
                     print(f"[train] periodic checkpoint queued (step={global_step}): {ckpt_path}")
 
-                if did_update and config.eval_interval > 0 and global_step % config.eval_interval == 0:
+                if did_update and not finalize_epoch and config.eval_interval > 0 and global_step % config.eval_interval == 0:
                     _run_eval("periodic")
 
             # * Log (sync GPU une seule fois par log_interval) *
@@ -1049,6 +1095,8 @@ def train_model(model: torch.nn.Module, dataloader, optimizer: torch.optim.Optim
 
         print(f"[train] epoch {epoch + 1} done | avg_loss={avg_loss:.4f} | batches={steps} | time={elapsed:.1f}s")
         _run_eval(f"epoch {epoch + 1}")
+        if full_val_dataloader is not None and epoch + 1 == config.epochs:
+            _run_full_eval()
 
         #& Checkpoint de fin d'epoch : la reprise commence à l'epoch suivante
         save_checkpoint(

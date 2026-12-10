@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10120f">
+  <meta name="description" content="A new French pretraining run and an offline Windows kit with Base and SFT variants.">
+  <title>Portr-AI v1.1.1 — The 200M model</title>
+  <link rel="alternate" hreflang="fr" href="../../../version/v-1-1-1/index.html">
+  <link rel="stylesheet" href="../../../style.css">
+  <script src="../../../explorer.js" defer></script>
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <div class="shell nav-inner">
+    <a class="brand" href="../../index.html" aria-label="Portr-AI home"><img class="wordmark " src="../../../asset/logo.png" width="2201" height="378" alt="Portr-AI"></a>
+    <nav class="site-nav" aria-label="Main navigation">
+      <a href="../../index.html#versions">Versions</a>
+      <a href="https://github.com/Por-Tra/Portr-AI">GitHub <span aria-hidden="true">↗</span></a>
+    </nav>
+    <nav class="languages" aria-label="Choose language">
+      <a href="../../../version/v-1-1-1/index.html" lang="fr" hreflang="fr" aria-label="Français">FR</a><span aria-current="true" lang="en">EN</span>
+    </nav>
+  </div>
+</header>
+
+<main class="shell detail-page" id="main">
+  <nav class="context breadcrumb" aria-label="Breadcrumb">
+    <a href="../../index.html#versions"><span aria-hidden="true">←</span> All versions</a>
+    <span aria-current="page">Portr-AI / v1.1.1</span>
+  </nav>
+  <article>
+    <header class="version-hero">
+      <div class="version-hero-copy">
+        <span class="mono">Portr-AI / Version</span>
+        <h1 class="display version-number">v1.1.1</h1>
+        <p class="version-title">The 200M model</p>
+        <p class="version-summary">A new French pretraining run and an offline Windows kit with Base and SFT variants.</p>
+        <a class="button button-yellow" href="https://github.com/Por-Tra/Portr-AI/releases/tag/v1.1.1">GitHub release <span aria-hidden="true">↗</span></a>
+      </div>
+      <div class="version-hero-art" aria-hidden="true">
+        <img src="../../../asset/processeur-ascii.png" width="938" height="817" alt="">
+      </div>
+    </header>
+    <nav class="detail-nav" aria-label="On this page">
+      <a href="#embeddings">Embeddings <span aria-hidden="true">↓</span></a>
+      <a href="#benchmark">Benchmark <span aria-hidden="true">↓</span></a>
+    </nav>
+
+<section class="detail-section" id="embeddings" aria-labelledby="embedding-title">
+  <header class="section-heading">
+    <h2 class="display" id="embedding-title">Embeddings.</h2>
+    <p>Each map shows 5,000 of the 32,000 tokens. Search for a token to inspect its cosine-similarity neighbors.</p>
+  </header>
+  <div class="embedding-grid">
+      <article class="embedding-card">
+        <div class="embedding-card-head">
+          <h3 class="display">Base</h3>
+          <span>PCA · 896D</span>
+        </div>
+        <p>Vectors from the pretrained text completion model.</p>
+        <div class="embedding-actions">
+          <a class="button button-outline" href="../../../version/v-1-1-1/base-2d.html?lang=en" data-projection="v1.1.1 / Base / PCA 2D" aria-label="Projection v1.1.1 / Base / PCA 2D">PCA 2D <span aria-hidden="true">↗</span></a><a class="button button-outline" href="../../../version/v-1-1-1/base-3d.html?lang=en" data-projection="v1.1.1 / Base / PCA 3D" aria-label="Projection v1.1.1 / Base / PCA 3D">PCA 3D <span aria-hidden="true">↗</span></a>
+        </div>
+      </article>
+      <article class="embedding-card">
+        <div class="embedding-card-head">
+          <h3 class="display">SFT</h3>
+          <span>PCA · 896D</span>
+        </div>
+        <p>Vectors from the fine-tuned instruction-following model.</p>
+        <div class="embedding-actions">
+          <a class="button button-outline" href="../../../version/v-1-1-1/sft-2d.html?lang=en" data-projection="v1.1.1 / SFT / PCA 2D" aria-label="Projection v1.1.1 / SFT / PCA 2D">PCA 2D <span aria-hidden="true">↗</span></a><a class="button button-outline" href="../../../version/v-1-1-1/sft-3d.html?lang=en" data-projection="v1.1.1 / SFT / PCA 3D" aria-label="Projection v1.1.1 / SFT / PCA 3D">PCA 3D <span aria-hidden="true">↗</span></a>
+        </div>
+      </article>
+  </div>
+</section>
+
+<section class="detail-section" id="benchmark" aria-labelledby="benchmark-title">
+  <header class="section-heading">
+    <h2 class="display" id="benchmark-title">Benchmark.</h2>
+    <p>Base pretraining, optimization, throughput and SFT evaluation.</p>
+  </header>
+  <nav class="benchmark-nav" aria-label="Benchmark sections">
+    <a href="#pretraining">Pretraining <span aria-hidden="true">↓</span></a>
+    <a href="#optimization">Optimization <span aria-hidden="true">↓</span></a>
+    <a href="#throughput">Throughput and timing <span aria-hidden="true">↓</span></a>
+    <a href="#sft">SFT and evaluation <span aria-hidden="true">↓</span></a>
+  </nav>
+
+  <dl class="metrics">
+    <div><dt>Optimizer steps</dt><dd class="display">18,851</dd></div>
+    <div><dt>Tokens processed</dt><dd class="display">617.7 M</dd></div>
+    <div><dt>Recorded runtime</dt><dd class="display">24.59 h</dd></div>
+    <div><dt>Final perplexity</dt><dd class="display">23.89</dd></div>
+  </dl>
+
+  <section class="benchmark-section" id="pretraining" aria-labelledby="pretraining-title">
+    <header class="benchmark-heading"><h3 class="display" id="pretraining-title">Pretraining</h3><span>Base</span></header>
+    <div class="chart-grid">
+
+    <figure class="chart">
+      <figcaption class="chart-header"><h4>Validation cross-entropy</h4><a href="../../../version/v-1-1-1/benchmark/base-validation-en.png" target="_blank" rel="noopener" aria-label="Enlarge · Validation cross-entropy"><span aria-hidden="true">↗</span></a></figcaption>
+      <img src="../../../version/v-1-1-1/benchmark/base-validation-en.png" width="864" height="468" loading="lazy" alt="The validation subset drops from 5.3736 to 3.1611. The diamond marks the final full-validation result of 3.1735.">
+      <p>The validation subset drops from 5.3736 to 3.1611. The diamond marks the final full-validation result of 3.1735.</p>
+    </figure>
+
+    <figure class="chart">
+      <figcaption class="chart-header"><h4>Training loss</h4><a href="../../../version/v-1-1-1/benchmark/base-loss-en.png" target="_blank" rel="noopener" aria-label="Enlarge · Training loss"><span aria-hidden="true">↗</span></a></figcaption>
+      <img src="../../../version/v-1-1-1/benchmark/base-loss-en.png" width="864" height="468" loading="lazy" alt="Raw measurements and a 100-observation exponential moving average. The loss includes regularization.">
+      <p>Raw measurements and a 100-observation exponential moving average. The loss includes regularization.</p>
+    </figure>
+    </div>
+    <div class="benchmark-resources">
+      <a class="button button-outline" href="../../../version/v-1-1-1/validation.csv" download>Validation data (CSV) <span aria-hidden="true">↓</span></a>
+
+  <details class="originals">
+    <summary>Original report figures (EN)</summary>
+    <div class="original-links">
+      <a href="../../../version/v-1-1-1/benchmark/source-overview.png" target="_blank" rel="noopener">Overview <span aria-hidden="true">↗</span></a><a href="../../../version/v-1-1-1/benchmark/source-loss.png" target="_blank" rel="noopener">Loss analysis <span aria-hidden="true">↗</span></a>
+    </div>
+  </details>
+    </div>
+  </section>
+
+  <section class="benchmark-section" id="optimization" aria-labelledby="optimization-title">
+    <header class="benchmark-heading"><h3 class="display" id="optimization-title">Optimization</h3><span>Base</span></header>
+    <div class="chart-grid">
+
+    <figure class="chart">
+      <figcaption class="chart-header"><h4>Learning rate</h4><a href="../../../version/v-1-1-1/benchmark/learning-rate-en.png" target="_blank" rel="noopener" aria-label="Enlarge · Learning rate"><span aria-hidden="true">↗</span></a></figcaption>
+      <img src="../../../version/v-1-1-1/benchmark/learning-rate-en.png" width="864" height="468" loading="lazy" alt="Linear warm-up to 3 × 10⁻⁴ followed by cosine decay.">
+      <p>Linear warm-up to 3 × 10⁻⁴ followed by cosine decay.</p>
+    </figure>
+
+    <figure class="chart">
+      <figcaption class="chart-header"><h4>Gradient norm</h4><a href="../../../version/v-1-1-1/benchmark/gradients-en.png" target="_blank" rel="noopener" aria-label="Enlarge · Gradient norm"><span aria-hidden="true">↗</span></a></figcaption>
+      <img src="../../../version/v-1-1-1/benchmark/gradients-en.png" width="864" height="468" loading="lazy" alt="Gradient norm measurements and their exponential moving average on a logarithmic scale.">
+      <p>Gradient norm measurements and their exponential moving average on a logarithmic scale.</p>
+    </figure>
+    </div>
+
+  <details class="originals">
+    <summary>Original report figures (EN)</summary>
+    <div class="original-links">
+      <a href="../../../version/v-1-1-1/benchmark/source-optimization.png" target="_blank" rel="noopener">Optimization and gradients <span aria-hidden="true">↗</span></a><a href="../../../version/v-1-1-1/benchmark/source-stats.png" target="_blank" rel="noopener">Residual statistics <span aria-hidden="true">↗</span></a>
+    </div>
+  </details>
+  </section>
+
+  <section class="benchmark-section" id="throughput" aria-labelledby="throughput-title">
+    <header class="benchmark-heading"><h3 class="display" id="throughput-title">Throughput and timing</h3><span>Base</span></header>
+    <div class="chart-grid">
+
+    <figure class="chart">
+      <figcaption class="chart-header"><h4>Training throughput</h4><a href="../../../version/v-1-1-1/benchmark/throughput-en.png" target="_blank" rel="noopener" aria-label="Enlarge · Training throughput"><span aria-hidden="true">↗</span></a></figcaption>
+      <img src="../../../version/v-1-1-1/benchmark/throughput-en.png" width="864" height="468" loading="lazy" alt="Average steady-state throughput for this run is 13,213 tokens per second.">
+      <p>Average steady-state throughput for this run is 13,213 tokens per second.</p>
+    </figure>
+
+    <figure class="chart">
+      <figcaption class="chart-header"><h4>Interval duration</h4><a href="../../../version/v-1-1-1/benchmark/timings-en.png" target="_blank" rel="noopener" aria-label="Enlarge · Interval duration"><span aria-hidden="true">↗</span></a></figcaption>
+      <img src="../../../version/v-1-1-1/benchmark/timings-en.png" width="864" height="468" loading="lazy" alt="Elapsed time per measurement. The logarithmic scale keeps slow intervals visible.">
+      <p>Elapsed time per measurement. The logarithmic scale keeps slow intervals visible.</p>
+    </figure>
+    </div>
+
+  <details class="originals">
+    <summary>Original report figures (EN)</summary>
+    <div class="original-links">
+      <a href="../../../version/v-1-1-1/benchmark/source-system.png" target="_blank" rel="noopener">Throughput and system measurements <span aria-hidden="true">↗</span></a>
+    </div>
+  </details>
+  </section>
+
+  <section class="benchmark-section" id="sft" aria-labelledby="sft-title">
+    <header class="benchmark-heading"><h3 class="display" id="sft-title">Fine-tuning and instructions</h3><span>SFT</span></header>
+    <div class="chart-grid">
+
+    <figure class="chart">
+      <figcaption class="chart-header"><h4>SFT training loss</h4><a href="../../../version/v-1-1-1/benchmark/sft-loss-en.png" target="_blank" rel="noopener" aria-label="Enlarge · SFT training loss"><span aria-hidden="true">↗</span></a></figcaption>
+      <img src="../../../version/v-1-1-1/benchmark/sft-loss-en.png" width="864" height="468" loading="lazy" alt="Raw loss and its 40-observation exponential moving average across both SFT epochs.">
+      <p>Raw loss and its 40-observation exponential moving average across both SFT epochs.</p>
+    </figure>
+
+    <figure class="chart">
+      <figcaption class="chart-header"><h4>SFT validation</h4><a href="../../../version/v-1-1-1/benchmark/sft-validation-en.png" target="_blank" rel="noopener" aria-label="Enlarge · SFT validation"><span aria-hidden="true">↗</span></a></figcaption>
+      <img src="../../../version/v-1-1-1/benchmark/sft-validation-en.png" width="864" height="468" loading="lazy" alt="Validation cross-entropy reaches 2.2797 after 1,588 optimizer steps.">
+      <p>Validation cross-entropy reaches 2.2797 after 1,588 optimizer steps.</p>
+    </figure>
+    </div>
+    <dl class="metrics sft-metrics">
+      <div><dt>Exact-answer checks</dt><dd class="display">66 / 98</dd></div>
+      <div><dt>Correct open-ended answers</dt><dd class="display">2 / 10</dd></div>
+      <div><dt>Partly correct open-ended answers</dt><dd class="display">2 / 10</dd></div>
+    </dl>
+    <p class="sft-note">The ten open-ended responses were scored manually. Six responses are incorrect.</p>
+  </section>
+</section>
+  </article>
+</main>
+<dialog class="explorer" id="explorer" aria-labelledby="explorer-title">
+  <div class="explorer-bar">
+    <h2 id="explorer-title"></h2>
+    <a id="explorer-link" target="_blank" rel="noopener">Open in new tab <span aria-hidden="true">↗</span></a>
+    <form method="dialog"><button autofocus>Close <span aria-hidden="true">×</span></button></form>
+  </div>
+  <iframe id="explorer-frame" title="Embedding projection"></iframe>
+</dialog>
+
+<footer class="site-footer">
+  <div class="shell footer-inner">
+    <a class="brand" href="../../index.html"><img class="wordmark " src="../../../asset/logo.png" width="2201" height="378" alt="Portr-AI"></a>
+    <a href="../../index.html#versions">All versions <span aria-hidden="true">↗</span></a>
+    <a href="https://github.com/Por-Tra/Portr-AI">Source code <span aria-hidden="true">↗</span></a>
+    <a href="#top">Back to top <span aria-hidden="true">↑</span></a>
+  </div>
+</footer>
+</body>
+</html>

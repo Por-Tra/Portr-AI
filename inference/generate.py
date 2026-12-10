@@ -169,7 +169,39 @@ def build_sft_prompt_ids(prompt, tokenizer):
     return [int(token_to_id["<|user|>"]), *tokenizer.encode(prompt), int(token_to_id["<|assistant|>"])]
 
 
-def generate_from_prompt(model, tokenizer, prompt, max_new_tokens = 40,temperature = 1.0, top_k = 20, device = "cpu", use_sft_template = True):
+def _repetition_mask(tokens, logits, prompt_length, ngram_size, punctuation_groups):
+    """ Construit un masque pour bloquer les n-grammes répétés et les suites de ponctuation.
+
+    Args:
+        tokens (torch.Tensor): Les tokens générés.
+        logits (torch.Tensor): Les logits correspondants.
+        prompt_length (int): La longueur du prompt.
+        ngram_size (int): La taille des n-grammes à bloquer.
+        punctuation_groups (torch.Tensor): Les groupes de ponctuation.
+
+    Returns:
+        torch.Tensor: Le masque de répétition.
+    """
+    blocked = torch.zeros_like(logits, dtype=torch.bool)
+    continuation = tokens[:, prompt_length:]
+
+    if continuation.shape[1] >= ngram_size:
+        ngrams = continuation.unfold(1, ngram_size, 1)
+        suffix = continuation[:, None, -(ngram_size - 1):]
+        rows, positions = (ngrams[..., :-1] == suffix).all(dim=-1).nonzero(as_tuple=True)
+        blocked[rows, ngrams[rows, positions, -1]] = True
+
+    if tokens.shape[1] >= 3:
+        groups = punctuation_groups[tokens[:, -3:]]
+        last = groups[:, -1:]
+        repeated = (last != 0) & (groups == last).all(dim=-1, keepdim=True)
+        blocked |= repeated & (punctuation_groups == last)
+
+    return blocked
+
+
+def generate_from_prompt(model, tokenizer, prompt, max_new_tokens = 40, temperature = 1.0, top_k = 20,
+                         device = "cpu", use_sft_template = True, *, no_repeat_ngram_size = 0):
     """Encode un prompt, génère une réponse, puis la décode.
 
     Par défaut, le prompt suit le template SFT <|user|> ... <|assistant|>
@@ -185,10 +217,13 @@ def generate_from_prompt(model, tokenizer, prompt, max_new_tokens = 40,temperatu
         top_k (Optional[int], optional): Si défini, échantillonne parmi les top-k tokens. Defaults to 20.
         device (str, optional): Device cible ("cpu", "cuda", ...). Defaults to "cpu".
         use_sft_template (bool, optional): Utilise le template instruction/réponse SFT. Defaults to True.
+        no_repeat_ngram_size (int, optional): Bloque les n-grammes répétés et les suites de ponctuation.
+            Une valeur de 0 désactive ces filtres.
 
     Raises:
         ValueError: Si le prompt est vide.
         ValueError: Si max_new_tokens n'est pas un entier positif.
+        ValueError: Si no_repeat_ngram_size n'est ni 0 ni un entier >= 2.
 
     Returns:
         Tuple[list[int], str]: IDs complets (prompt inclus), et texte de la continuation seule.
@@ -196,6 +231,9 @@ def generate_from_prompt(model, tokenizer, prompt, max_new_tokens = 40,temperatu
     token_to_id = tokenizer.get_token_to_id()
     if not isinstance(max_new_tokens, int) or isinstance(max_new_tokens, bool) or max_new_tokens < 0:
         raise ValueError("max_new_tokens doit etre un entier >= 0")
+    if (type(no_repeat_ngram_size) is not int or no_repeat_ngram_size == 1
+            or no_repeat_ngram_size < 0):
+        raise ValueError("no_repeat_ngram_size doit etre 0 ou un entier >= 2")
     
     if use_sft_template:
         prompt_ids = build_sft_prompt_ids(prompt, tokenizer)
@@ -216,6 +254,30 @@ def generate_from_prompt(model, tokenizer, prompt, max_new_tokens = 40,temperatu
 
     input_tokens = torch.tensor([prompt_ids], dtype=torch.long, device=device)
     max_length = len(prompt_ids) + max_new_tokens
+    
+    generation_options = {}
+
+    #& Si on bloque les n-grammes répétés, on construit un masque de répétition
+    if no_repeat_ngram_size:
+        end_of_word = getattr(tokenizer, "end_of_word", "")
+        group_by_id = [0] * vocab_size
+
+        for group, punctuation in enumerate(".!?", start=1):
+            for prefix in ("", SPACE_TOKEN, "▁"):
+                spelling = prefix + punctuation
+
+                for token in (spelling, spelling + end_of_word):
+                    token_id = token_to_id.get(token)
+
+                    if token_id is not None and 0 <= token_id < vocab_size:
+                        group_by_id[token_id] = group
+
+        punctuation_groups = torch.tensor(group_by_id, dtype=torch.long, device=input_tokens.device)
+
+        def repetition_mask(tokens, logits):
+            return _repetition_mask(tokens, logits, len(prompt_ids), no_repeat_ngram_size, punctuation_groups)
+
+        generation_options["token_mask"] = repetition_mask
 
     with torch.no_grad():
         out_tokens = model.generate(
@@ -223,7 +285,8 @@ def generate_from_prompt(model, tokenizer, prompt, max_new_tokens = 40,temperatu
             max_length=max_length,
             temperature=temperature,
             top_k=top_k,
-            eos_token_id=stop_token_id
+            eos_token_id=stop_token_id,
+            **generation_options
         )
 
     token_ids = out_tokens[0].detach().cpu().tolist()

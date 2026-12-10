@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 import os
 import argparse
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import sys
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -38,12 +38,13 @@ from collections import Counter
 from functools import partial
 
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 
 from tokenizer.tokenizer import Tokenizer
+from tokenizer.normalization import FRENCH_NORMALIZATION
 from data.dataset import TextDataset, ResumableRandomSampler
 from data.sft_dataset import SFTDataset
-from data.artifacts import load_token_cache, file_identity, sha256_file
+from data.artifacts import atomic_json, load_token_cache, file_identity, sha256_file
 from training.loss import autoregressive_cross_entropy, perplexity_from_loss
 from training.optimizer import create_adamw_optimizer
 from training.train import TrainConfig, train_model
@@ -58,9 +59,16 @@ if str(ROOT_DIR) not in sys.path:
 
 from model.gpt_model import GPT
 
+
+def _prefer_local_artifact(path: Path, legacy_path: Path) -> Path:
+    if not path.is_file() and legacy_path.is_file():
+        return legacy_path
+    return path
+
+
 #* Model and data configuration
-VOCAB_SIZE = 16_000
-SEQ_LENGTH = 256
+VOCAB_SIZE = 32_000
+SEQ_LENGTH = 1024
 SEQ_STRIDE = None
 LOW_RAM_MODE = False
 SEED = 1337
@@ -74,19 +82,19 @@ ALLOW_TF32 = True
 CUDNN_BENCHMARK = True
 USE_COMPILE = False
 DATALOADER_NUM_WORKERS = 0
-BATCH_SIZE_CUDA = 32
-GRAD_ACCUM_STEPS_CUDA = 2
-BATCH_SIZE_CPU = 8
-GRAD_ACCUM_STEPS_CPU = 4
+BATCH_SIZE_CUDA = 2
+GRAD_ACCUM_STEPS_CUDA = 16
+BATCH_SIZE_CPU = 1
+GRAD_ACCUM_STEPS_CPU = 32
 
 #* Training configuration
-EMBEDDING_DIM = 384
-NUM_HEADS = 8
-NUM_BLOCKS = 4
+EMBEDDING_DIM = 896
+NUM_HEADS = 14
+NUM_BLOCKS = 18
 DROPOUT = 0.1
 LEARNING_RATE = 3e-4
 WEIGHT_DECAY = 0.1
-EPOCHS = 3
+EPOCHS = 1
 MAX_STEPS_PER_EPOCH = None
 GRAD_CLIP = 1.0
 LOG_INTERVAL = 20
@@ -94,9 +102,9 @@ WARMUP_RATIO = 0.02
 LR_DECAY_FACTOR = 0.1
 USE_AMP = True
 RESUME_FROM_CHECKPOINT = True
-CHECKPOINT_EVERY_STEPS = 500
-EVAL_INTERVAL = 1000
-EVAL_MAX_BATCHES = 200
+CHECKPOINT_EVERY_STEPS = 200
+EVAL_INTERVAL = 500
+EVAL_MAX_BATCHES = 64
 
 #* Loss configuration
 LOSS_IGNORE_INDEX = -100
@@ -107,32 +115,43 @@ UNLIKELIHOOD_NGRAM_SIZE = 4
 UNLIKELIHOOD_WINDOW = 64
 
 #* Prepared data and artifacts
-PRETRAIN_DATASET_SPLIT = "fr"
+ARTIFACTS_DIR = ROOT_DIR / "artifacts"
+PRETRAINING_DIR = ARTIFACTS_DIR / "pretraining_fr"
+PRETRAIN_TEXT_NORMALIZATION = FRENCH_NORMALIZATION
 PRETRAIN_TOKENIZER_SAMPLE_BYTES = 300 * 1024 * 1024
-PRETRAIN_TOKEN_BUDGET = 500_000_000
-PRETRAIN_VAL_PERCENT = 1
-PRETRAIN_SEED = 42
-DATASET_JSONL_PATH = "data/datasets/train.jsonl"
-VAL_DATASET_JSONL_PATH = "data/datasets/val.jsonl"
-CHECKPOINT_DIR = "artifacts/checkpoints"
+PRETRAIN_TOKENIZER_SAMPLE_PATH = ROOT_DIR / "data/datasets/tokenizer_sample.jsonl"
+PRETRAIN_TOKENIZER_SEED_PATH = _prefer_local_artifact(
+    PRETRAINING_DIR / "tokenizer/seed_bpe_model.json",
+    ARTIFACTS_DIR / "pretraining/tokenizer/bpe_model.json",
+)
+DATASET_JSONL_PATH = ROOT_DIR / "data/datasets/train.jsonl"
+VAL_DATASET_JSONL_PATH = ROOT_DIR / "data/datasets/val.jsonl"
+CHECKPOINT_DIR = str(PRETRAINING_DIR / "checkpoints")
 CHECKPOINT_NAME = "gpt_latest.pt"
+BENCHMARK_PATH = str(PRETRAINING_DIR / "training_benchmark.csv")
 SAVE_FINAL_MODEL_STATE = True
-FINAL_MODEL_DIR = "artifacts/models"
+FINAL_MODEL_DIR = str(PRETRAINING_DIR / "models")
 FINAL_MODEL_NAME = "gpt_final_state.pt"
-TOKENIZER_MODEL_PATH = "tokenizer/token/bpe_model.json"
-PREPARED_CACHE_DIR = Path("artifacts/cache")
+TOKENIZER_MODEL_PATH = str(PRETRAINING_DIR / "tokenizer/bpe_model.json")
+BASE_PREPARED_CACHE_DIR = PRETRAINING_DIR / "cache"
+PRETRAIN_ADDITIONS_DIR = PRETRAINING_DIR / "corpus_additions"
+PREPARED_CACHE_DIR = PRETRAINING_DIR / "cache_enriched"
 PIPELINE_MODE = "resume"
 ENCODE_CORPUS_LIMIT = 0
 MAX_TOKENS_FOR_TRAIN = None
-ENCODING_CACHE_PATH = "artifacts/cache/encoded_tokens.json"
+ENCODING_CACHE_PATH = ARTIFACTS_DIR / "cache/encoded_tokens.json"
 
 #* SFT data and training configuration
-SFT_SEQ_LENGTH = 1024  # Independent from the base model's training context.
+SFT_ROOT_DIR = PRETRAINING_DIR / "sft"
+SFT_SEQ_LENGTH = 1024
 SFT_LOSS_NORMALIZATION = "sequences"  # Equal example weight, including short exercises.
-SFT_BATCH_SIZE_CUDA = 16
-SFT_GRAD_ACCUM_STEPS_CUDA = 4
+SFT_BATCH_SIZE_CUDA = 2
+SFT_GRAD_ACCUM_STEPS_CUDA = 32
 SFT_DATASET_SPLIT = "local"
-SFT_LOCAL_JSONL_PATH = "artifacts/sft/hf_training/20261117/ctx512/source.jsonl"
+SFT_LOCAL_JSONL_PATH = os.environ.get("PORTR_SFT_SOURCE") or _prefer_local_artifact(
+    SFT_ROOT_DIR / "source.jsonl",
+    ARTIFACTS_DIR / "sft/hf_training/20261117/ctx512/source.jsonl",
+)
 SFT_MAX_EXAMPLES = 0   # 0 = all examples from the selected local source.
 SFT_VAL_RATIO = 0.02  # Explicit train/dev assignments in the local source take priority.
 SFT_MIN_ANSWER_TOKENS = 1
@@ -142,16 +161,17 @@ SFT_CONTEXT_MODE = "merge"
 SFT_IDENTITY_JSONL_PATH = None
 SFT_IDENTITY_REPEAT = 3
 SFT_PREPARE_SEED = 20261117
-SFT_OUT_PREFIX = Path("artifacts/sft/hf_training/20261117/ctx512/sft")
+SFT_OUT_PREFIX = SFT_ROOT_DIR / "data/sft"
 SFT_TRAIN_PATH = SFT_OUT_PREFIX.with_name(f"{SFT_OUT_PREFIX.name}_train.npz")
 SFT_VAL_PATH = SFT_OUT_PREFIX.with_name(f"{SFT_OUT_PREFIX.name}_val.npz")
 SFT_META_PATH = SFT_OUT_PREFIX.with_name(f"{SFT_OUT_PREFIX.name}_meta.json")
-SFT_CHECKPOINT_DIR = "artifacts/sft/checkpoints"
+SFT_CHECKPOINT_DIR = str(SFT_ROOT_DIR / "checkpoints")
 SFT_CHECKPOINT_NAME = "sft_latest.pt"
-SFT_FINAL_MODEL_DIR = "artifacts/sft/models"
+SFT_FINAL_MODEL_DIR = str(SFT_ROOT_DIR / "models")
 SFT_FINAL_MODEL_NAME = "sft_final_state.pt"
-SFT_RUNS_DIR = Path("artifacts/sft/runs")
-SFT_ACTIVE_RUN_PATH = Path("artifacts/sft/active_run.json")
+SFT_BENCHMARK_PATH = str(SFT_ROOT_DIR / "training_benchmark.csv")
+SFT_RUNS_DIR = SFT_ROOT_DIR / "runs"
+SFT_ACTIVE_RUN_PATH = SFT_ROOT_DIR / "active_run.json"
 SFT_LEARNING_RATE = 1e-5
 SFT_WEIGHT_DECAY = 0.01
 SFT_EPOCHS = 2
@@ -166,10 +186,11 @@ SFT_EVAL_INTERVAL = 100
 SFT_EVAL_MAX_BATCHES = None
 
 #* Inference config
-INFER_PROMPT = "bonjour je suis un LLM français nommé Portr-AI."
+INFER_PROMPT = "Au lever du jour, le village commençait à s’animer. Sur la place,"
 INFER_MAX_NEW_TOKENS = 512
 INFER_TEMPERATURE = 0.9
 INFER_TOP_K = 20
+INFER_NO_REPEAT_NGRAM_SIZE = 4
 SFT_INFER_TEMPERATURE = 0.0  # Match deterministic instruction evaluation.
 SFT_INFER_MAX_NEW_TOKENS = 128
 ENABLE_INTERACTIVE_REPROMPT = True
@@ -230,51 +251,88 @@ def _batch_config(device: torch.device):
     return BATCH_SIZE_CPU, GRAD_ACCUM_STEPS_CPU
 
 
-def _validate_files():
-    """
-    Vérifie l'existence des fichiers essentiels et la validité des modes de cache/tokenizer
-
-    Returns:
-        bool: True si tous les fichiers nécessaires sont présents et les modes valides, sinon False
-    """
-    _assert_no_incomplete_preparation()
-    if not Path(DATASET_JSONL_PATH).exists():
-        print(f"[main] dataset introuvable: {DATASET_JSONL_PATH}. Lancez prepare_data.py.")
-        return False
-    if not Path(TOKENIZER_MODEL_PATH).exists():
-        print(f"[main] tokenizer introuvable: {TOKENIZER_MODEL_PATH}. Lancez le mode 2.")
-        return False
-    for split in ("train", "val"):
-        manifest = PREPARED_CACHE_DIR / f"{split}_tokens.json"
-        if not manifest.exists():
-            print(f"[main] cache {split} introuvable: {manifest}. Lancez le mode 2.")
-            return False
-    return True
-
-
-def _assert_no_incomplete_preparation():
+def _assert_no_incomplete_preparation():    #~ Vérifie si un fichier de préparation incomplète existe, et lève une exception si c'est le cas.
     if (PREPARED_CACHE_DIR / ".preparation_in_progress").exists():
-        raise RuntimeError("Preparation pre-entrainement incomplete. Terminer la preparation (option 2) avant d'utiliser tokenizer et caches.")
+        raise RuntimeError("Preparation pre-entrainement incomplete. Relancer l'option 2.")
+
+
+def _validate_cached_source(path, recorded, *, allow_detached):
+    """Validate local inputs or recognize provenance from a copied, existing run
+
+    Args:
+        path (str): Le chemin vers le fichier source.
+        recorded (_type_): Les informations enregistrées sur le fichier source.
+        allow_detached (_type_): Indique si les fichiers détachés sont autorisés.
+
+    Raises:
+        FileNotFoundError: Le fichier source de pre-entrainement est introuvable.
+        ValueError: Le fichier source a change depuis l'encodage.
+    """
+    path = Path(path).resolve()
+    current = file_identity(path) if path.is_file() else None
+    
+    if current is not None and current == recorded:
+        return
+    
+    if isinstance(recorded, dict):
+        original = recorded.get("path", "")
+        if PureWindowsPath(original).name == path.name:
+            if current is None and allow_detached:
+                return
+            if current is not None and current["bytes"] == recorded.get("bytes") and Path(original) != path:
+                if current["mtime_ns"] == recorded.get("mtime_ns") or allow_detached:
+                    return
+                
+    if current is None:
+        raise FileNotFoundError(f"Fichier source de pre-entrainement introuvable : {path}")
+    raise ValueError(f"Le fichier source a change depuis l'encodage : {path}")
+
+
+def _base_data_counts():
+    _assert_no_incomplete_preparation()
+    tokenizer = Tokenizer.load(TOKENIZER_MODEL_PATH)
+    if tokenizer.normalization != PRETRAIN_TEXT_NORMALIZATION:
+        raise ValueError("La normalisation du tokenizer differe de la configuration. Relancer l'option 2.")
+
+    if set(tokenizer.get_token_to_id().values()) != set(range(VOCAB_SIZE)):
+        raise ValueError(f"Le tokenizer doit contenir exactement {VOCAB_SIZE:,} IDs consecutifs.")
+
+    existing_run = Path(CHECKPOINT_DIR, CHECKPOINT_NAME).is_file() or _base_model_path().is_file()
+    counts = {}
+    additions_manifest = (
+        json.loads((PRETRAIN_ADDITIONS_DIR / "sources.json").read_text(encoding="utf-8"))
+        if PRETRAIN_ADDITIONS_DIR is not None else None
+    )
+
+    for split, source in (("train", DATASET_JSONL_PATH), ("val", VAL_DATASET_JSONL_PATH)):
+        manifest = PREPARED_CACHE_DIR / f"{split}_tokens.json"
+        metadata = json.loads(manifest.read_text(encoding="utf-8"))
+
+        _validate_cached_source(source, metadata["source_file"], allow_detached=existing_run)
+        addition = metadata.get("additional_source")
+        if PRETRAIN_ADDITIONS_DIR is not None:
+            _validate_cached_source(PRETRAIN_ADDITIONS_DIR / f"{split}.jsonl", addition, allow_detached=existing_run)
+        elif addition is not None:
+            raise ValueError(f"Le cache {split} contient des ajouts absents de la configuration.")
+        if additions_manifest is not None and (
+            additions_manifest["outputs"][split] != addition
+            or additions_manifest["contract"]["base"][split] != metadata["source_file"]
+        ):
+            raise ValueError(f"La provenance du jeu {split} doit etre reconstruite via l'option 2.")
+        
+        counts[split] = len(load_token_cache(manifest, tokenizer))
+
+        if counts[split] <= SEQ_LENGTH:
+            raise ValueError(f"Cache {split} trop court pour un contexte de {SEQ_LENGTH}.")
+    return counts
 
 
 def _base_data_ready():
-    """Indique si les sorties de préparation du pré-entraînement existent."""
-    required = (
-        Path(DATASET_JSONL_PATH),
-        Path(VAL_DATASET_JSONL_PATH),
-        Path(TOKENIZER_MODEL_PATH),
-        PREPARED_CACHE_DIR / "train_tokens.json",
-        PREPARED_CACHE_DIR / "val_tokens.json"
-    )
-    if (PREPARED_CACHE_DIR / ".preparation_in_progress").exists() or not all(path.exists() for path in required):
-        return False
     try:
-        tokenizer_model = Tokenizer.load(TOKENIZER_MODEL_PATH)
-        load_token_cache(PREPARED_CACHE_DIR / "train_tokens.json", tokenizer_model)
-        load_token_cache(PREPARED_CACHE_DIR / "val_tokens.json", tokenizer_model, allow_empty=True)
-        return True
-    except (OSError, ValueError, RuntimeError):
+        _base_data_counts()
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
         return False
+    return True
 
 
 def _sft_data_ready():
@@ -331,8 +389,16 @@ def _active_sft_run():
     if not SFT_ACTIVE_RUN_PATH.exists():
         return None
     try:
-        run_dir = Path(json.loads(SFT_ACTIVE_RUN_PATH.read_text(encoding="utf-8"))["run_dir"]).resolve()
-        if not run_dir.is_relative_to(SFT_RUNS_DIR.resolve()) or run_dir == SFT_RUNS_DIR.resolve():
+        saved = json.loads(SFT_ACTIVE_RUN_PATH.read_text(encoding="utf-8"))["run_dir"]
+        run_dir = (SFT_ACTIVE_RUN_PATH.parent / saved).resolve()
+        runs_dir = SFT_RUNS_DIR.resolve()
+        legacy_parts = PureWindowsPath(saved).parts
+        
+        if (not run_dir.is_relative_to(runs_dir) and len(legacy_parts) >= 3 and legacy_parts[-2] == runs_dir.name and PureWindowsPath(saved).is_absolute()):
+            relocated = (runs_dir / legacy_parts[-1]).resolve()
+            if relocated.is_dir():
+                run_dir = relocated
+        if not run_dir.is_relative_to(runs_dir) or run_dir == runs_dir:
             raise ValueError("run en dehors du repertoire SFT")
         return run_dir
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -341,37 +407,61 @@ def _active_sft_run():
 
 def _activate_sft_run(run_dir):
     """Select a fresh run before training so an interruption can be resumed."""
-    SFT_ACTIVE_RUN_PATH.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = SFT_ACTIVE_RUN_PATH.with_suffix(".json.tmp")
-    temporary_path.write_text(json.dumps({"run_dir": str(run_dir.resolve())}, indent=2), encoding="utf-8")
-    os.replace(temporary_path, SFT_ACTIVE_RUN_PATH)
+    relative = run_dir.resolve().relative_to(SFT_RUNS_DIR.resolve())
+    saved = SFT_RUNS_DIR.relative_to(SFT_ACTIVE_RUN_PATH.parent) / relative
+    atomic_json(SFT_ACTIVE_RUN_PATH, {"run_dir": saved.as_posix()})
 
 
-def _print_project_status():
-    """Affiche l'état des sorties principales du projet."""
+def _print_project_status():    #~ Affiche l'état du projet, y compris les informations sur le vocabulaire, le contexte, les checkpoints et la disponibilité des données.
     print("\n[status] Etat du projet")
-    print(f"[status] Donnees pre-entrainement preparees : {_base_data_ready()}")
+    print(f"[status] Vocabulaire={VOCAB_SIZE:,} | contexte={SEQ_LENGTH} | blocs={NUM_BLOCKS} | largeur={EMBEDDING_DIM}")
+
+    checkpoint_path = Path(CHECKPOINT_DIR, CHECKPOINT_NAME)
+    print(f"[status] Checkpoint : {checkpoint_path.exists()} ({checkpoint_path})")
+
+    try:
+        counts = _base_data_counts()
+        print(f"[status] Donnees pre-entrainement pretes : train={counts['train']:,} | val={counts['val']:,}")
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        print(f"[status] Donnees pre-entrainement indisponibles : {exc}")
+
+
     print(f"[status] Modele pre-entraine : {_base_model_path().exists()} ({_base_model_path()})")
     print(f"[status] Donnees SFT preparees : {_sft_data_ready()}")
     print(f"[status] Modele SFT entraine : {_sft_model_path().exists()} ({_sft_model_path()})")
 
 
 def _prepare_pretraining_data() -> None:
-    """Lance toute la préparation du corpus de pré-entraînement."""
-    import prepare_data
+    from prepare_data import prepare_local_dataset
 
-    print("[main] preparation du corpus de pre-entrainement")
-    prepare_data.prepare_dataset(
-        split=PRETRAIN_DATASET_SPLIT,
-        token_budget=PRETRAIN_TOKEN_BUDGET,
-        tokenizer_sample_bytes=PRETRAIN_TOKENIZER_SAMPLE_BYTES,
-        val_percent=PRETRAIN_VAL_PERCENT,
-        seed=PRETRAIN_SEED,
-        output_dir=Path(DATASET_JSONL_PATH).parent,
-        cache_dir=PREPARED_CACHE_DIR,
-        tokenizer_path=Path(TOKENIZER_MODEL_PATH),
-        vocab_size=VOCAB_SIZE
+    try:
+        counts = _base_data_counts()
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        if Path(CHECKPOINT_DIR, CHECKPOINT_NAME).exists() or _base_model_path().exists():
+            raise RuntimeError(f"Restaurer le corpus de ce run ou choisir un nouveau repertoire. {exc}") from exc
+    else:
+        print("[main] Le corpus est deja pret.")
+        print(f"[main] Tokens disponibles : train={counts['train']:,} | val={counts['val']:,}")
+        return
+
+    train_path, val_path = Path(DATASET_JSONL_PATH), Path(VAL_DATASET_JSONL_PATH)
+    for path in (train_path, val_path):
+        if not path.is_file():
+            raise FileNotFoundError(f"Fichier source introuvable : {path}. Restaurer les JSONL ou les caches du run.")
+    additions = None
+    if PRETRAIN_ADDITIONS_DIR is not None:
+        from data.corpus_additions import prepare_additions
+        additions = prepare_additions(PRETRAIN_ADDITIONS_DIR, train_path, val_path, PRETRAIN_TEXT_NORMALIZATION)
+
+    counts = prepare_local_dataset(
+        train_path, val_path, PREPARED_CACHE_DIR,
+        Path(TOKENIZER_MODEL_PATH), VOCAB_SIZE, SEQ_LENGTH,
+        sample_path=PRETRAIN_TOKENIZER_SAMPLE_PATH, sample_bytes=PRETRAIN_TOKENIZER_SAMPLE_BYTES,
+        seed_tokenizer_path=PRETRAIN_TOKENIZER_SEED_PATH,
+        normalization=PRETRAIN_TEXT_NORMALIZATION,
+        additions=additions, reuse_cache_dir=BASE_PREPARED_CACHE_DIR,
     )
+    print(f"[main] Corpus local encode : train={counts['train']:,} | val={counts['val']:,}")
 
 
 def _prepare_sft_data():
@@ -379,6 +469,15 @@ def _prepare_sft_data():
     """
     import prepare_sft_data
     _assert_no_incomplete_preparation()
+
+    local_path = Path(SFT_LOCAL_JSONL_PATH).expanduser() if SFT_LOCAL_JSONL_PATH else None
+    if local_path is not None:
+        local_path = ROOT_DIR / local_path
+    if SFT_DATASET_SPLIT == "local" and (local_path is None or not local_path.is_file()):
+        raise FileNotFoundError(
+            f"Source JSONL SFT introuvable : {local_path}. "
+            "Restaurer ce fichier ou renseigner PORTR_SFT_SOURCE avec le chemin du JSONL."
+        )
 
     print("[main] preparation du dataset SFT")
     prepare_sft_data.prepare(argparse.Namespace(
@@ -396,8 +495,9 @@ def _prepare_sft_data():
         identity_repeat=SFT_IDENTITY_REPEAT,
         seed=SFT_PREPARE_SEED,
         out_prefix=SFT_OUT_PREFIX,
-        no_update_tokenizer=False,
-        local_jsonl=Path(SFT_LOCAL_JSONL_PATH) if SFT_LOCAL_JSONL_PATH else None
+        no_update_tokenizer=_base_model_path().exists() or Path(CHECKPOINT_DIR, CHECKPOINT_NAME).exists(),
+        local_jsonl=local_path,
+        resolve_tokenized_collisions=True,
     ))
 
 
@@ -502,7 +602,7 @@ def _train_sft_pipeline(device: torch.device, fresh: bool = False):
         seed=SEED,
         eval_interval=SFT_EVAL_INTERVAL,
         eval_max_batches=SFT_EVAL_MAX_BATCHES,
-        benchmark_path=str(run_dir / "training_benchmark.csv") if run_dir else "artifacts/benchmarks/sft_training_benchmark.csv",
+        benchmark_path=str(run_dir / "training_benchmark.csv") if run_dir else SFT_BENCHMARK_PATH,
         label_smoothing=SFT_LABEL_SMOOTHING,
         loss_normalization=SFT_LOSS_NORMALIZATION,
         z_loss_weight=SFT_Z_LOSS_WEIGHT,
@@ -706,7 +806,7 @@ def _get_or_encode_tokens(tokenizer_model):
         tokenizer_model (_type_): Tokenizer déjà chargé, nécessaire pour déterminer la taille du vocabulaire et les métadonnées d'encodage, ainsi que pour valider le cache existant et potentiellement ré-encoder le corpus si nécessaire.
 
     Returns:
-        torch.Tensor: Tensor int32 de tokens encodés (memory-mapped si issu du cache).
+        torch.Tensor | numpy.memmap: IDs int32 mappés sur disque.
     """
     _assert_no_incomplete_preparation()
     return load_token_cache(PREPARED_CACHE_DIR / "train_tokens.json", tokenizer_model)
@@ -808,8 +908,7 @@ def _build_dataloaders(tokenizer_model, device: torch.device):
     """
     Construit les DataLoaders train / validation à partir des tokens encodés.
 
-    - Validation = les derniers VAL_FRACTION % des tokens (pas de fuite :
-      les fenêtres train et val ne se chevauchent pas).
+    - Les documents de validation sont reserves pendant la preparation.
     - Sampler reproductible (seed + epoch) -> reprise exacte en milieu d'epoch.
 
     Args:
@@ -823,7 +922,7 @@ def _build_dataloaders(tokenizer_model, device: torch.device):
         tuple[DataLoader, DataLoader | None]: (train, validation ou None)
     """
     tokens = _get_or_encode_tokens(tokenizer_model)
-    n_tokens = int(tokens.numel())
+    n_tokens = len(tokens)
     print(f"[main] nb tokens encodes: {n_tokens}")
 
     if n_tokens < SEQ_LENGTH + 1:
@@ -835,9 +934,9 @@ def _build_dataloaders(tokenizer_model, device: torch.device):
     if val_manifest.exists():
         val_tokens = load_token_cache(val_manifest, tokenizer_model, allow_empty=True)
 
-        if val_tokens.numel() == 0:
+        if len(val_tokens) == 0:
             val_tokens = None
-        elif val_tokens.numel() < SEQ_LENGTH + 1:
+        elif len(val_tokens) < SEQ_LENGTH + 1:
             raise ValueError("Cache val trop court pour une sequence de validation")
         
     else:
@@ -862,6 +961,25 @@ def _build_dataloaders(tokenizer_model, device: torch.device):
     x0, y0 = train_ds[0]
     print(f"[main] sample shapes: input={tuple(x0.shape)} target={tuple(y0.shape)}")
     return train_loader, val_loader
+
+
+def _sample_validation_across_corpus(dataloader: DataLoader, max_batches: int | None) -> DataLoader:
+    if max_batches is None:
+        return dataloader
+    size = len(dataloader.dataset)
+    sample_size = min(size, max_batches * dataloader.batch_size)
+    if sample_size == size:
+        return dataloader
+    # Take the midpoint of each equally sized interval in the validation split.
+    indices = [(2 * index + 1) * size // (2 * sample_size) for index in range(sample_size)]
+    return DataLoader(
+        Subset(dataloader.dataset, indices),
+        batch_size=dataloader.batch_size,
+        collate_fn=dataloader.collate_fn,
+        num_workers=dataloader.num_workers,
+        pin_memory=dataloader.pin_memory,
+        persistent_workers=dataloader.persistent_workers,
+    )
 
 
 def _train_pipeline(dataloader: DataLoader, val_dataloader: DataLoader | None, tokenizer_model, device: torch.device):
@@ -899,7 +1017,7 @@ def _train_pipeline(dataloader: DataLoader, val_dataloader: DataLoader | None, t
     )
 
     n_params = sum(p.numel() for p in model.parameters())
-    print(f"[main] parametres du modele: {n_params / 1e6:.2f}M")
+    print(f"[main] parametres du modele: {n_params:,} ({n_params / 1e6:.2f}M)")
 
     #& Le modele doit etre sur le device AVANT l'optimizer (AdamW fused = CUDA)
     model.to(device)
@@ -917,6 +1035,7 @@ def _train_pipeline(dataloader: DataLoader, val_dataloader: DataLoader | None, t
         resume_from_checkpoint=RESUME_FROM_CHECKPOINT,
         checkpoint_every_steps=CHECKPOINT_EVERY_STEPS,
         save_final_model_state=SAVE_FINAL_MODEL_STATE,
+        save_best_model_state=True,
         final_model_dir=FINAL_MODEL_DIR,
         final_model_name=FINAL_MODEL_NAME,
         warmup_ratio=WARMUP_RATIO,
@@ -929,6 +1048,7 @@ def _train_pipeline(dataloader: DataLoader, val_dataloader: DataLoader | None, t
         seed=SEED,
         eval_interval=EVAL_INTERVAL,
         eval_max_batches=EVAL_MAX_BATCHES,
+        benchmark_path=BENCHMARK_PATH,
         compile_model=USE_COMPILE,
         unlikelihood_weight=UNLIKELIHOOD_WEIGHT,
         unlikelihood_ngram_size=UNLIKELIHOOD_NGRAM_SIZE,
@@ -942,14 +1062,25 @@ def _train_pipeline(dataloader: DataLoader, val_dataloader: DataLoader | None, t
     train_cfg.tokenizer_fingerprint = tokenizer_model.fingerprint()
     train_cfg.data_identity = {split: file_identity(PREPARED_CACHE_DIR / f"{split}_tokens.json") for split in ("train", "val")}
     train_cfg.data_identity["binaries"] = {split: file_identity(PREPARED_CACHE_DIR / f"{split}_tokens.bin") for split in ("train", "val")}
+    from data.corpus_additions import BASE_SOURCE
+
+    train_cfg.data_sources = [BASE_SOURCE]
+    if PRETRAIN_ADDITIONS_DIR is not None:
+        sources_manifest = PRETRAIN_ADDITIONS_DIR / "sources.json"
+        sources = json.loads(sources_manifest.read_text(encoding="utf-8"))
+        train_cfg.data_sources.extend(sources["contract"]["sources"])
+        train_cfg.data_identity["sources"] = file_identity(sources_manifest)
 
     #& Validation : cross-entropy pure (sans label smoothing ni z-loss)
     #& -> perplexite interpretable
     eval_loss_fn = partial(autoregressive_cross_entropy, ignore_index=LOSS_IGNORE_INDEX)
 
+    sampled_validation = (
+        _sample_validation_across_corpus(val_dataloader, EVAL_MAX_BATCHES) if val_dataloader is not None else None
+    )
     history = train_model(model=model, dataloader=dataloader,
         optimizer=optimizer, loss_fn=loss_fn, config=train_cfg,
-        val_dataloader=val_dataloader, eval_loss_fn=eval_loss_fn)
+        val_dataloader=sampled_validation, eval_loss_fn=eval_loss_fn, full_val_dataloader=val_dataloader)
 
     if history["epoch_losses"]:
         print(f"[main] final train loss (avec label smoothing): {history['epoch_losses'][-1]:.4f}")
@@ -980,7 +1111,8 @@ def _run_inference(model: GPT, tokenizer_model, device: torch.device, use_sft_te
         temperature=SFT_INFER_TEMPERATURE if use_sft_template else INFER_TEMPERATURE,
         top_k=INFER_TOP_K,
         device=device,
-        use_sft_template=use_sft_template
+        use_sft_template=use_sft_template,
+        no_repeat_ngram_size=INFER_NO_REPEAT_NGRAM_SIZE,
     )
 
     print("[main] inference done")
@@ -1058,7 +1190,8 @@ def _interactive_reprompt_loop(model: GPT, tokenizer_model, device: torch.device
                 temperature=SFT_INFER_TEMPERATURE if use_sft_template else INFER_TEMPERATURE,
                 top_k=INFER_TOP_K,
                 device=device,
-                use_sft_template=use_sft_template
+                use_sft_template=use_sft_template,
+                no_repeat_ngram_size=INFER_NO_REPEAT_NGRAM_SIZE,
             )
         except Exception as exc:
             print(f"[reprompt] erreur: {exc}")
@@ -1076,9 +1209,13 @@ def _train_pretraining_action(device: torch.device, fresh: bool = False):
     """Exécute l'entraînement pré-entraînement avec ou sans reprise."""
     global RESUME_FROM_CHECKPOINT
 
-    if not _validate_files():
-        return None
-    if not _check_dataset_quality(DATASET_JSONL_PATH):
+    if fresh and (Path(CHECKPOINT_DIR, CHECKPOINT_NAME).exists() or _base_model_path().exists()):
+        raise RuntimeError("Ce run existe deja. Utiliser la reprise (option 3) ou changer les chemins de sortie.")
+    try:
+        _base_data_counts()
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        raise RuntimeError(f"Donnees de pre-entrainement indisponibles. Lancer l'option 2. {exc}") from exc
+    if Path(DATASET_JSONL_PATH).is_file() and not _check_dataset_quality(DATASET_JSONL_PATH):
         print("[main] controle qualite du dataset echoue")
         return None
 
@@ -1105,17 +1242,17 @@ def _inference_action(device: torch.device, sft: bool):
     _interactive_reprompt_loop(model, tokenizer_model, device, use_sft_template=sft)
 
 
-def main() -> None:
+def main() -> int:
     """Lance le manager interactif des étapes du projet."""
     os.chdir(ROOT_DIR)
     print("[main] manager Portr-AI")
     action = _select_pipeline_mode_console()
     if action is None:
-        return
+        return 0
     try:
         if action == "status":
             _print_project_status()
-            return
+            return 0
         
         device = None if action in {"prepare_pretraining", "prepare_sft"} else _setup_device()
         if action == "prepare_pretraining":
@@ -1127,9 +1264,11 @@ def main() -> None:
             
             _prepare_sft_data()
         elif action == "train_pretraining":
-            _train_pretraining_action(device)
+            if _train_pretraining_action(device) is None:
+                return 1
         elif action == "train_pretraining_fresh":
-            _train_pretraining_action(device, fresh=True)
+            if _train_pretraining_action(device, fresh=True) is None:
+                return 1
         elif action == "train_sft":
             _train_sft_pipeline(device)
         elif action == "train_sft_fresh":
@@ -1148,14 +1287,17 @@ def main() -> None:
 
                 model = _train_pretraining_action(device)
 
-                if model is not None:
-                    _inference_action(device, sft=False)
+                if model is None:
+                    return 1
+                _inference_action(device, sft=False)
 
         print(f"[main] action terminee: {action}")
         
-    except (FileNotFoundError, ImportError, RuntimeError, ValueError) as exc:
+    except (OSError, ImportError, RuntimeError, ValueError) as exc:
         print(f"[main] action impossible: {exc}")
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

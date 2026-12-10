@@ -19,13 +19,15 @@ description du script:
 
 
 """
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import hashlib
 import json
 import os
+import numpy as np
 import torch
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
+MAX_TORCH_MMAP_BYTES = 2**31 - 1
 
 
 def atomic_json(path, value):
@@ -92,7 +94,7 @@ def load_token_cache(manifest, tokenizer, *, allow_empty=False):
         RuntimeError: Cache invalide
 
     Returns:
-        torch.Tensor: Les tokens chargés depuis le cache.
+        torch.Tensor | np.memmap: Les tokens mappés sur disque.
     """
     manifest = Path(manifest).resolve()
     if (manifest.parent / ".preparation_in_progress").exists():
@@ -105,9 +107,18 @@ def load_token_cache(manifest, tokenizer, *, allow_empty=False):
         if payload.get("dtype") != "int32" or type(count) is not int or count < 0 or (count == 0 and not allow_empty):
             raise ValueError("dtype ou token_count invalide")
         
-        binary = Path(payload["bin_path"])
-        if not binary.is_absolute():
-            candidates = (manifest.parent / binary, ROOT_DIR / binary, manifest.parent / binary.name)
+        raw_path = payload["bin_path"]
+        binary = Path(raw_path)
+        
+        if binary.is_absolute() or PureWindowsPath(raw_path).is_absolute():
+            #& On vérifie si le fichier binaire est adjacent au manifeste, sinon on cherche dans plusieurs emplacements possibles.
+            adjacent = manifest.parent / PureWindowsPath(raw_path).name
+            if adjacent.is_file():
+                binary = adjacent
+        else:
+            parts = PureWindowsPath(raw_path).parts
+            relative = Path(*parts)
+            candidates = (manifest.parent / relative, manifest.parent / relative.name, ROOT_DIR / relative)
             binary = next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
 
         if not binary.is_file() or binary.stat().st_size != count * 4:
@@ -119,6 +130,10 @@ def load_token_cache(manifest, tokenizer, *, allow_empty=False):
             if tokenizer.fingerprint(vocab_size=size) != payload["tokenizer_fingerprint"]:
                 raise ValueError("Tokenizer incompatible avec les tokens encodes")
             
+        if count * 4 > MAX_TORCH_MMAP_BYTES:
+            # Windows can reserve page-file space for the entire copy-on-write mapping.
+            # TextDataset copies only the windows it needs from this read-only map.
+            return np.memmap(binary, dtype=np.int32, mode="r", shape=(count,))
         return torch.from_file(str(binary), shared=False, size=count, dtype=torch.int32)
     
     except (OSError, ValueError, KeyError, TypeError, StopIteration) as exc:

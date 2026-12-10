@@ -1,0 +1,27 @@
+{
+  "version": "1.1.1",
+  "parameters": 203064064,
+  "artifact_root": "artifacts/pretraining_fr",
+  "tokenizer": {
+    "path": "tokenizer/bpe_model.json",
+    "vocab_size": 32000,
+    "sha256": "e61469d12ecb623d65025908e3a30174403e0616a2b3218950c46651d321cfd4"
+  },
+  "base": {
+    "weights": "models/gpt_final_state.pt",
+    "sha256": "adf6b693a9d6dc0b35fbde14f438f79f7a1912d684e5f45755378c01d7d2b1b3",
+    "optimizer_steps": 18851,
+    "training_log": "training_benchmark.csv",
+    "benchmark_report": "benchmark_200m/benchmark_report.md"
+  },
+  "sft": {
+    "active_run_pointer": "sft/active_run.json",
+    "weights": "sft/runs/20261209T110810Z-98228aaa/models/sft_final_state.pt",
+    "sha256": "cb2ce58045bf7a234ba56c977f054ee3dbedf0ba32b9ff32d885b1353ad5acc3",
+    "optimizer_steps": 1588,
+    "training_log": "sft/runs/20261209T110810Z-98228aaa/training_benchmark.csv",
+    "source": "sft/source.jsonl",
+    "source_sha256": "cb6aa351d54feef51f0391ffa760949cb3998a73209d7f507bb6d20341dc4d39",
+    "evaluation": "sft/evaluation"
+  }
+}

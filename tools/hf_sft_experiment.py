@@ -68,8 +68,7 @@ def protect():
         if Path(p).resolve()==main.SFT_ACTIVE_RUN_PATH.resolve() and (OUT/'promotion.json').exists():
             promotion=json.loads((OUT/'promotion.json').read_text(encoding='utf-8'))
             selected=Path(promotion['run_dir']).resolve()
-            pointer=json.loads(Path(p).read_text(encoding='utf-8'))
-            if (promotion['previous_pointer_sha256']==digest and Path(pointer['run_dir']).resolve()==selected
+            if (promotion['previous_pointer_sha256']==digest and main._active_sft_run()==selected
                 and sha256_file(selected/'models'/main.SFT_FINAL_MODEL_NAME)==promotion['model_sha256']):continue
         raise RuntimeError('Protected input changed: '+p)
     return data

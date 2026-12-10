@@ -36,9 +36,15 @@ import os
 import re
 from array import array
 from collections import defaultdict
+from functools import lru_cache
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from tqdm import tqdm
+
+if __package__:
+    from .normalization import LEGACY_NORMALIZATION, NORMALIZATIONS, normalize_text
+else:
+    from normalization import LEGACY_NORMALIZATION, NORMALIZATIONS, normalize_text
 
 DEFAULT_MODEL_PATH = "tokenizer/token/bpe_model.json"
 SPACE_TOKEN = "_"
@@ -49,8 +55,11 @@ DEFAULT_CORPUS_LIMIT = 1_000    #? défault value - ignore
 class Tokenizer:
     """Tokeniseur BPE caractère -> sous-mots (implémentation optimisée)."""
 
-    def __init__(self, end_of_word: str = ""):
+    def __init__(self, end_of_word: str = "", *, normalization: str = LEGACY_NORMALIZATION):
+        if normalization not in NORMALIZATIONS:
+            raise ValueError(f"Normalisation BPE inconnue : {normalization}")
         self.end_of_word = end_of_word
+        self.normalization = normalization
         self.vocab: set[str] = set()
         self.merges: List[Tuple[str, str]] = []
         self.merge_ranks: Dict[Tuple[str, str], int] = {}
@@ -75,7 +84,7 @@ class Tokenizer:
         Returns:
             List[str]: Liste de morceaux (tokens bruts) avec espaces collés.
         """
-        return re.findall(r"\s*\w+|\s*[^\w\s]|\s+", text, re.UNICODE)
+        return re.findall(r"\s*\w+|\s*[^\w\s]|\s+", normalize_text(text, self.normalization), re.UNICODE)
 
     def normalize_token(self, token: str):
         """Remplace l'espace de tête par ▁ (style SentencePiece).
@@ -110,7 +119,7 @@ class Tokenizer:
             symbols.append(self.end_of_word)
         return symbols
 
-    def _build_word_freq(self, texts: Iterable[str], limit: int = 0):
+    def _build_word_freq(self, texts: Iterable[str], limit: int = 0, *, apply_merges: bool = False):
         """Construit un dictionnaire { séquence_symboles -> fréquence }.
 
         Au lieu de stocker chaque occurrence du mot "the" 10 000 fois, on stocke  ('t','h','e','</w>') -> 10000.
@@ -123,6 +132,7 @@ class Tokenizer:
             Dict[Tuple[str, ...], int]: Dictionnaire de fréquences des mots uniques.
         """
         word_freq: Dict[Tuple[str, ...], int] = defaultdict(int)
+        split_word = lru_cache(maxsize=120_000)(self.tokenize_word) if apply_merges else self.prepare_word
         for i, text in enumerate(tqdm(texts, desc="Preparing corpus"), start=1):
 
             if limit and i > limit:
@@ -130,7 +140,7 @@ class Tokenizer:
 
             for token in self.split_text(text):
                 token = self.normalize_token(token)
-                key = tuple(self.prepare_word(token))
+                key = tuple(split_word(token))
                 word_freq[key] += 1
         return word_freq
 
@@ -175,7 +185,8 @@ class Tokenizer:
     #*              Training (version optimisée)
     #* ------------------------------------------------------------------
 
-    def train(self, texts: Iterable[str], target_vocab_size: int = 5000, min_pair_freq: int = 2, verbose: bool = False, corpus_limit: int = 0):
+    def train(self, texts: Iterable[str], target_vocab_size: int = 5000, min_pair_freq: int = 2, verbose: bool = False,
+              corpus_limit: int = 0, *, extend_vocab: bool = False):
         """Apprend les fusions BPE.
 
         Args:
@@ -185,15 +196,19 @@ class Tokenizer:
             verbose (bool, optional): Activer les messages de débogage. Defaults to False.
             corpus_limit (int, optional): Limite sur le nombre de textes à utiliser. Defaults to 0.
         """
+        previous_ids = dict(self.token_to_id) if extend_vocab else {}
+        if extend_vocab and (not previous_ids or len(previous_ids) > target_vocab_size):
+            raise ValueError("Extension BPE : charger un vocabulaire de taille inferieure ou egale a la cible.")
         # * 1. Construction du dictionnaire de fréquences *
-        word_freq = self._build_word_freq(texts, limit=corpus_limit)
+        word_freq = self._build_word_freq(texts, limit=corpus_limit, apply_merges=extend_vocab)
 
         # * 2. Vocabulaire initial (caractères uniques) *
-        self.vocab = set(self.special_tokens)
+        self.vocab = set(self.special_tokens) | previous_ids.keys()
         for word in word_freq:
             self.vocab.update(word)
-        self.merges = []
-        self.merge_ranks = {}
+        if not extend_vocab:
+            self.merges = []
+            self.merge_ranks = {}
 
         # * 3. Comptage initial de toutes les paires *
         pair_counts, pair_to_words = self._count_all_pairs(word_freq)
@@ -202,7 +217,7 @@ class Tokenizer:
         heap: List[Tuple[int, Tuple[str, str]]] = [(-cnt, pair) for pair, cnt in pair_counts.items()]
         heapq.heapify(heap)
 
-        pbar = tqdm(total=target_vocab_size, desc="Training BPE")
+        pbar = tqdm(total=target_vocab_size, initial=len(self.vocab), desc="Training BPE")
 
         while len(self.vocab) < target_vocab_size:
 
@@ -212,7 +227,7 @@ class Tokenizer:
 
             while heap:
                 neg_cnt, candidate = heapq.heappop(heap)
-                if pair_counts.get(candidate, 0) == -neg_cnt:
+                if pair_counts.get(candidate, 0) == -neg_cnt and (not extend_vocab or candidate not in self.merge_ranks):
                     best_pair = candidate
                     best_freq = -neg_cnt
                     break
@@ -230,10 +245,12 @@ class Tokenizer:
             #* Fusionner 
             a, b = best_pair
             merged = a + b
+            is_new_token = merged not in self.vocab
             self.vocab.add(merged)
             self.merges.append(best_pair)
             self.merge_ranks[best_pair] = len(self.merges) - 1
-            pbar.update(1)
+            if is_new_token:
+                pbar.update(1)
 
             affected_words = list(pair_to_words.pop(best_pair, set()))
 
@@ -282,7 +299,10 @@ class Tokenizer:
         pbar.close()
 
         # * Finalisation *
-        self.token_to_id = {tok: i for i, tok in enumerate(sorted(self.vocab))}
+        self.token_to_id = previous_ids
+        next_id = max(previous_ids.values(), default=-1) + 1
+        for i, token in enumerate(sorted(self.vocab - previous_ids.keys()), start=next_id):
+            self.token_to_id[token] = i
         self.id_to_token = {i: tok for tok, i in self.token_to_id.items()}
 
     #* ------------------------------------------------------------------
@@ -374,6 +394,7 @@ class Tokenizer:
         os.makedirs(os.path.dirname(os.fspath(path)) or ".", exist_ok=True)
         data = {
             "end_of_word": self.end_of_word,
+            "normalization": self.normalization,
             "vocab": sorted(self.vocab),
             "merges": [[a, b] for a, b in self.merges],
             "token_to_id": self.token_to_id
@@ -398,7 +419,8 @@ class Tokenizer:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
 
-        tok = cls(end_of_word=data.get("end_of_word", "</w>"))
+        tok = cls(end_of_word=data.get("end_of_word", "</w>"),
+                  normalization=data.get("normalization", LEGACY_NORMALIZATION))
         tok.vocab = set(data.get("vocab", []))
         tok.vocab.update(tok.special_tokens)
         tok.merges = [tuple(x) for x in data.get("merges", [])]
@@ -429,7 +451,7 @@ class Tokenizer:
             str: Hash SHA256 du tokenizer.
         """
         mapping = {t: i for t, i in self.token_to_id.items() if vocab_size is None or i < vocab_size}
-        payload = {"normalization": "legacy_underscore_v1", "space_token": SPACE_TOKEN,
+        payload = {"normalization": self.normalization, "space_token": SPACE_TOKEN,
                    "end_of_word": self.end_of_word, "merges": self.merges, "token_to_id": mapping}
         return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -442,6 +464,23 @@ class Tokenizer:
         unk_id = self.token_to_id["<UNK>"]
         return [self.token_to_id.get(t, unk_id) for t in tokens]
 
+    def cached_encoder(self, max_words = 120_000):
+        """Retourne le même encodeur avec un cache de mots pour les corpus en streaming."""
+        token_to_id = self.token_to_id
+        unk_id = token_to_id["<UNK>"]
+
+        @lru_cache(maxsize=max_words)
+        def encode_word(raw):
+            return tuple(token_to_id.get(token, unk_id) for token in self.tokenize_word(self.normalize_token(raw)))
+
+        def encode(text):
+            ids = []
+            for raw in self.split_text(text):
+                ids.extend(encode_word(raw))
+            return ids
+
+        return encode
+
     def encode_corpus(self, corpus_path: str, limit: int = 0) -> array:
         """ Encode un corpus complet en une séquence d'ids de tokens.
 
@@ -452,23 +491,8 @@ class Tokenizer:
         Returns:
             array: Tableau d'ids de tokens encodés.
         """
-        token_to_id = self.token_to_id
-        unk_id = token_to_id["<UNK>"]   #& id du token inconnu
-        split_text = self.split_text
-        normalize_token = self.normalize_token
-        tokenize_word = self.tokenize_word
         json_loads = json.loads
-
-        #& Cache raw_token -> [ids]
-        word_cache: Dict[str, List[int]] = {}
-
-        def token_ids(raw: str) -> List[int]:
-            ids = word_cache.get(raw)
-            if ids is None:
-                ids = [token_to_id.get(t, unk_id) for t in tokenize_word(normalize_token(raw), strip_eow=False)]
-                word_cache[raw] = ids
-            return ids
-
+        encode = self.cached_encoder()
         buf = array("i")
 
         with open(corpus_path, "r", encoding="utf-8") as f:
@@ -481,8 +505,7 @@ class Tokenizer:
                 text = json_loads(line).get("text", "")
                 if not text:
                     continue
-                for raw in split_text(text):
-                    buf.extend(token_ids(raw))
+                buf.extend(encode(text))
 
         return buf
 
