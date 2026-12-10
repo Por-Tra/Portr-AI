@@ -152,6 +152,10 @@ reports. Option **5** reads `sft/source.jsonl` in that directory. Set
 `artifacts/sft/hf_training/20261117/ctx512/` is still recognized.
 [Model files and SHA-256 checksums](docs/model-200m.json).
 
+The [Windows release](https://github.com/Por-Tra/Portr-AI/releases/tag/v1.1.1)
+includes both models, the tokenizer and a double-click launcher for offline inference.
+See the [training data licenses and credits](LICENCES-DONNEES.md).
+
 A compatible checkpoint is required to resume. Completed or incompatible runs
 are rejected explicitly. New checkpoints record the training contract, tokenizer
 fingerprint and CPU/CUDA RNG state. Training gradients and logged loss are weighted
@@ -488,6 +492,11 @@ Pour transférer la base 200M et son SFT sélectionné, copier le dossier
 et ses rapports. Les poids restent sur disque et Git suit leur
 [inventaire avec les empreintes SHA-256](docs/model-200m.json).
 
+Pour tester les deux modèles sous Windows, extraire le kit de la
+[release 1.1.1](https://github.com/Por-Tra/Portr-AI/releases/tag/v1.1.1)
+puis ouvrir `Lancer-Portr-AI.cmd`. Le kit comprend Python, PyTorch CPU et le tokenizer.
+Voir les [licences et attributions des données](LICENCES-DONNEES.md).
+
 | Dans `artifacts/pretraining_fr/` | Utilisation |
 | --- | --- |
 | `models/gpt_final_state.pt` | Poids de base chargés par l'option **7** |
@@ -785,6 +794,9 @@ Portr-AI/
 
 ## Licences et attributions des données
 
+Le [fichier de licences de la release 1.1.1](LICENCES-DONNEES.md) détaille les
+sources du pré-entraînement et des données SFT.
+
 | Source | Données utilisées | Licence et crédit |
 |---|---|---|
 | [Luciole Training Dataset](https://huggingface.co/datasets/OpenLLM-France/Luciole-Training-Dataset) | Configuration `Fineweb2-HQ`, split `fr`, collecté et tokenisé pour Portr-AI | [ODC-BY 1.0](https://opendatacommons.org/licenses/by/1-0/) pour [FineWeb2-HQ](https://huggingface.co/datasets/epfml/FineWeb2-HQ). La compilation Luciole indique [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Crédit à OpenLLM France et à l’EPFL. |
@@ -793,7 +805,8 @@ Portr-AI/
 
 Les JSONL dans `artifacts/pretraining_fr/corpus_additions/` conservent les titres,
 les URL d’origine et les licences. Leur `sources.json` enregistre les révisions et
-les jeux utilisés. Les poids exportés conservent les crédits dans `data_sources`.
+les jeux utilisés. Le pipeline d’entraînement enregistre ces crédits dans
+`data_sources`. Le kit d’inférence inclut `LICENCES-DONNEES.md`.
 
 - Bettina Messmer, Vinko Sabolčec et Martin Jaggi (2025), [Enhancing Multilingual LLM Pretraining with Model-Based Data Selection](https://arxiv.org/abs/2502.10361).
 - Wikimedia Foundation, [Wikimedia Downloads](https://dumps.wikimedia.org/), dump français du 1er novembre 2023.
