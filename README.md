@@ -48,7 +48,7 @@ The data sources, tokenizer and quality filters are configured for French. The p
 
 ```mermaid
 flowchart LR
-    A["Hugging Face<br/>Fineweb2-HQ, novels, Wikipedia"] --> B["Cleaning<br/>document split, EOS"]
+    A["Hugging Face<br/>Fineweb2-HQ, French split"] --> B["Cleaning<br/>document split, EOS"]
     B --> C["Tokenization<br/>BPE from scratch"]
     C --> D["Training<br/>AdamW, AMP, checkpoints"]
     D --> E["Inference<br/>KV cache, top-k sampling"]
@@ -56,8 +56,8 @@ flowchart LR
 
 | Stage | What it does | Output |
 |---|---|---|
-| Data preparation | Combines the French base and deduplicated supplements, then encodes with the BPE and document EOS | `train.jsonl`, `val.jsonl`, `*.bin` |
-| Tokenization | BPE model trained only on the tokenizer sample | `bpe_model.json` |
+| Data preparation | Streams French documents, splits them by ID and encodes them with a document EOS | `*_tokens.bin`, `*_tokens.json` |
+| Tokenization | Reuses the French BPE vocabulary or trains it on a sample of training data | `bpe_model.json` |
 | Training | Next-token prediction on sliding windows | checkpoints, final model |
 | Inference | Autoregressive generation with KV cache | generated text |
 
@@ -90,7 +90,7 @@ Model sizes are listed in [Configuration](#configuration).
 
 ## Installation
 
-**Requirements:** Python 3.10+, CUDA (optional but strongly recommended for training), about 6 GB of RAM at minimum and 16 GB or more recommended.
+Portr-AI 1B uses Python 3.10+ and PyTorch. For full pretraining, plan for a CUDA GPU with at least 24 GiB of VRAM, 32 GiB of RAM and 75 GB of free storage. The FP32 parameters, gradients and AdamW states alone use about 14.8 GiB.
 
 ```bash
 git clone https://github.com/Por-tra/Portr-AI.git
@@ -120,18 +120,18 @@ Wikipedia ZIM or legacy web crawler.
 python main.py
 ```
 
-Menu option **2** builds the BPE vocabulary and encodes the French training
-and validation JSONL files configured in `main.py`. Each document ends with
-`<EOS>`. The tokenizer normalizes text to NFC and keeps Latin, Greek, and
-shared characters such as punctuation, digits and mathematical symbols.
-It applies the same normalization when encoding prompts. The tokenizer,
-caches, checkpoints, and model outputs are stored under `artifacts/pretraining_fr/`.
+Menu option **2** streams the French `fr` split of Luciole `Fineweb2-HQ` from a
+pinned revision. The budget of 20 billion tokens includes training and validation.
+Document IDs determine the split, with about 1% of documents reserved for
+validation. Each document ends with `<EOS>`. The tokenizer uses the same French
+normalization during preparation and inference. The `uint16` cache takes about
+40 GB and is mapped from disk during training. [French corpus and revision](https://huggingface.co/datasets/OpenLLM-France/Luciole-Training-Dataset/tree/fa303acb5bdbc7003a0d9a10efa23b84d6fafad3/data/fineweb2_hq/fr).
 
-The base is Luciole Fineweb2-HQ. Option **2** adds French novels from Project
-Gutenberg and French Wikipedia articles from pinned Hugging Face revisions.
-See [data licenses and credits](#licences-et-attributions-des-donnees). The standalone
-`prepare_data.py` command can collect another French corpus from Hugging Face.
-Use its output, cache, and tokenizer path arguments when writing a separate corpus.
+Outputs go to `artifacts/pretraining_fr_1b/`. Set `PORTR_1B_DIR` to use another
+volume. Option **2** can also encode local French `data/train.jsonl` and
+`data/val.jsonl` inside this directory, with `text` in each record. It reuses the
+32,000-token 1.1.1 tokenizer when available, or trains a French tokenizer from
+the new training data sample.
 
 ### 2. Training
 
@@ -145,16 +145,12 @@ The manager exposes preparation, training and inference as separate actions:
 `9` full base pipeline, `10` fresh SFT in an isolated run directory.
 Choose **4** when the data are prepared and you want to start a new run.
 
-The local 200M base and selected SFT share `artifacts/pretraining_fr/`.
-Copy that directory to transfer the weights, tokenizer, prepared data and training
-reports. Option **5** reads `sft/source.jsonl` in that directory. Set
-`PORTR_SFT_SOURCE` to select another JSONL. The previous location under
-`artifacts/sft/hf_training/20261117/ctx512/` is still recognized.
-[Model files and SHA-256 checksums](docs/model-200m.json).
+Option **5** can reuse the French SFT data from 1.1.1 or read a JSONL selected
+with `PORTR_SFT_SOURCE`. The 1B base starts with newly initialized weights and
+the 1B SFT starts from its trained base.
 
-The [Windows release](https://github.com/Por-Tra/Portr-AI/releases/tag/v1.1.1)
-includes both models, the tokenizer and a double-click launcher for offline inference.
-See the [training data licenses and credits](LICENCES-DONNEES.md).
+The 200M checkpoint inventory and Windows kit belong to release 1.1.1.
+[200M inventory](docs/model-200m.json) · [Windows kit](https://github.com/Por-Tra/Portr-AI/releases/tag/v1.1.1) · [1.1.1 data credits](LICENCES-DONNEES.md).
 
 A compatible checkpoint is required to resume. Completed or incompatible runs
 are rejected explicitly. New checkpoints record the training contract, tokenizer
@@ -162,9 +158,9 @@ fingerprint and CPU/CUDA RNG state. Training gradients and logged loss are weigh
 by supervised token counts across accumulated micro-batches. Metrics are CSV files
 under `artifacts/`; `tools/analyze_benchmark.py` creates the plots and report.
 Train loss includes regularization and mandatory UL; perplexity comes from validation CE.
-Pretraining saves a resume checkpoint every 200 optimizer steps. A fixed set of
-windows spread across validation selects the best model. The complete validation
-split is evaluated once at the end on that model.
+Pretraining saves a resume checkpoint every 500 optimizer steps. A fixed sample
+of up to 64 sequences selects the best model. The final score uses up to 1,024
+sequences spread across the validation split.
 
 <p align="center">
   <img src="asset/grad_norm.png" width="48%" alt="Norme des gradients"/>
@@ -199,27 +195,28 @@ The training and data settings are defined as global variables in `main.py`. War
 | Parameter | Default | Description |
 |---|---|---|
 | `VOCAB_SIZE` | 32 000 | BPE vocabulary size |
-| `EMBEDDING_DIM` | 896 | Embedding dimension |
-| `NUM_HEADS` | 14 | Attention heads |
-| `NUM_BLOCKS` | 18 | Transformer blocks |
-| `SEQ_LENGTH` | 1 024 | Context length |
-| `dropout` | 0.1 | Dropout rate |
-| Total parameters | 203,064,064 | Current tied-embedding configuration |
+| `EMBEDDING_DIM` | 1,920 | Embedding dimension |
+| `NUM_HEADS` | 15 | Attention heads of width 128 |
+| `NUM_BLOCKS` | 21 | Transformer blocks |
+| `SEQ_LENGTH` | 2,048 | Context length |
+| `DROPOUT` | 0.05 | Dropout rate |
+| Total parameters | 994,510,080 | Counts tied embeddings once |
 
 **Training**
 
 | Parameter | Default | Description |
 |---|---|---|
-| `BATCH_SIZE_CUDA` / `BATCH_SIZE_CPU` | 2 / 1 | Batch size per micro-step |
-| `GRAD_ACCUM_STEPS_CUDA` / `GRAD_ACCUM_STEPS_CPU` | 16 / 32 | 32 sequences per full optimizer step |
-| `LEARNING_RATE` | 3e-4 | Peak learning rate (cosine decay) |
+| `BATCH_SIZE_CUDA` / `BATCH_SIZE_CPU` | 1 / 1 | Batch size per micro-step |
+| `GRAD_ACCUM_STEPS_CUDA` / `GRAD_ACCUM_STEPS_CPU` | 64 / 32 | 131,072 tokens per full CUDA optimizer step |
+| `ACTIVATION_CHECKPOINTING` | True | Recomputes block activations during backward to save VRAM |
+| `LEARNING_RATE` | 2e-4 | Peak learning rate (cosine decay) |
 | `WEIGHT_DECAY` | 0.1 | AdamW, applied to 2D weights only |
 | `EPOCHS` | 1 | Number of epochs |
 | `WARMUP_RATIO` | 0.02 | Linear warmup, 2% of optimizer steps |
 | `LABEL_SMOOTHING` | 0.1 | Reduces overconfidence |
 | `Z_LOSS_WEIGHT` | 1e-4 | Logit stabilization |
 | `USE_AMP` | True | BF16 on supported CUDA GPUs, FP16 fallback |
-| `CHECKPOINT_EVERY_STEPS` | 200 | Asynchronous checkpoint frequency, in optimizer steps |
+| `CHECKPOINT_EVERY_STEPS` | 500 | Asynchronous checkpoint frequency, in optimizer steps |
 | `RESUME_FROM_CHECKPOINT` | True | Resume from the last checkpoint |
 
 **Mandatory repetition unlikelihood during training**
@@ -286,7 +283,7 @@ These are not full training-run estimates; setup and limitations are in the link
 | Attention | Flash Attention (`sdpa`), KV cache, `is_causal` disabled during decode | 2-4x less VRAM, no recomputation of past tokens |
 | Training | Mixed precision with `GradScaler`, gradient accumulation, fused AdamW with decay/no-decay groups, cosine schedule with warmup | Stable training and a large effective batch on limited VRAM |
 | I/O | Asynchronous checkpoints in a joined thread, explicit write errors | CPU snapshots plus background disk writes |
-| Data | Lightweight filtering, document-hash validation split, EOS-separated streaming encoding, memory-mapped binary cache (`int32`) | Corpus never fully loaded in RAM |
+| Data | Lightweight filtering, document-hash validation split, EOS-separated streaming encoding, memory-mapped binary cache (`uint16` for Hugging Face) | Corpus never fully loaded in RAM |
 
 The `is_causal` flag must be `False` during decode (when `past_kv is not None`), otherwise the whole KV cache is masked out and ignored.
 
@@ -385,16 +382,16 @@ Les sources de données, le tokenizer et les filtres de qualité sont configuré
 
 ```mermaid
 flowchart LR
-    A["Préparation<br/>Fineweb2-HQ, romans, Wikipédia"] --> B["Tokenisation<br/>BPE sur échantillon"]
-    B --> C["Encodage<br/>EOS + cache int32"]
+    A["Préparation<br/>Fineweb2-HQ, split français"] --> B["Tokenisation<br/>BPE français"]
+    B --> C["Encodage<br/>EOS + cache uint16"]
     C --> D["Entraînement<br/>AdamW, AMP, checkpoints"]
     D --> E["Inférence<br/>KV cache, échantillonnage top-k"]
 ```
 
 | Étape | Rôle | Sortie |
 |---|---|---|
-| Préparation | Filtre légèrement et sépare train/validation par hash de `id` | `train.jsonl`, `val.jsonl` |
-| Tokenisation | Entraîne le modèle BPE sur un échantillon limité | `bpe_model.json` |
+| Préparation | Lit les documents français et sépare train et validation par hash de `id` | `*_tokens.json` |
+| Tokenisation | Réutilise le BPE français ou l'entraîne sur un échantillon du jeu d'apprentissage | `bpe_model.json` |
 | Encodage | Encode en streaming avec `<EOS>` entre les documents | `train_tokens.bin`, `val_tokens.bin` |
 | Entraînement | Prédiction du token suivant sur fenêtres glissantes | checkpoints, modèle final |
 | Inférence | Génération auto-régressive avec KV cache | texte généré |
@@ -428,7 +425,10 @@ Les tailles du modèle sont indiquées dans [Paramètres](#paramètres).
 
 ## Prérequis et installation
 
-**Prérequis :** Python 3.10+, CUDA (optionnel mais fortement recommandé pour l'entraînement), environ 6 Go de RAM au minimum et 16 Go ou plus recommandés.
+Portr-AI 1B utilise Python 3.10+ et PyTorch. Pour un pré-entraînement complet,
+prévoir un GPU CUDA de 24 Gio de VRAM ou plus, 32 Gio de RAM et 75 Go d'espace
+libre. Les poids FP32, gradients et états AdamW occupent à eux seuls environ
+14,8 Gio de VRAM.
 
 ```bash
 git clone https://github.com/Por-tra/Portr-AI.git
@@ -455,25 +455,22 @@ pip install torch torchvision torchaudio --index-url https://download.pytorch.or
 python main.py
 ```
 
-L'option **2** encode les fichiers français `data/datasets/train.jsonl` et
-`data/datasets/val.jsonl` avec le BPE de **32 000 IDs** et ajoute un `<EOS>`
-à chaque document encodé. Le tokenizer applique une normalisation NFC et
-conserve les écritures latine et grecque ainsi que les caractères partagés,
-comme la ponctuation, les chiffres et les symboles mathématiques. Les suites
-de caractères filtrés séparent les mots de part et d'autre. La même règle
-s'applique à l'apprentissage du vocabulaire, aux caches et aux prompts.
-Les sorties couvertes par cette configuration sont dans `artifacts/pretraining_fr/`.
+L'option **2** lit en streaming le split `fr` de Luciole `Fineweb2-HQ` à
+une révision épinglée. Le budget de 20 milliards de tokens couvre l'apprentissage
+et la validation. Environ 1 % des documents sont réservés à la validation par
+hash de leur identifiant. Le budget donne un ordre de grandeur pour la mise à
+l'échelle du pré-entraînement. [Corpus français et révision](https://huggingface.co/datasets/OpenLLM-France/Luciole-Training-Dataset/tree/fa303acb5bdbc7003a0d9a10efa23b84d6fafad3/data/fineweb2_hq/fr) · [Étude de mise à l'échelle](https://arxiv.org/abs/2203.15556).
 
-Le corpus de base provient de [Luciole / Fineweb2-HQ, split français](https://huggingface.co/datasets/OpenLLM-France/Luciole-Training-Dataset).
-L’option **2** ajoute des romans français et des articles de Wikipédia en
-français à partir de révisions Hugging Face fixées. Les deux jeux de base
-servent à exclure les doublons exacts après normalisation. Les romans
-conservent le découpage par livre de leur source. Wikipédia réserve environ
-1 % des articles à la validation, selon un hash de leur identifiant.
-Les fichiers d’ajouts gardent le titre, l’URL et la licence de chaque texte.
-Voir les [licences et attributions](#licences-et-attributions-des-donnees).
-Le script autonome `prepare_data.py` permet de collecter un autre corpus depuis
-Hugging Face avec des chemins de sortie configurables.
+Le cache `uint16` occupe environ 40 Go et reste mappé sur disque pendant
+l'entraînement. Le tokenizer ajoute un `<EOS>` par document et applique la
+même normalisation française pendant la préparation et l'inférence. Le BPE
+1.1.1 de **32 000 IDs** est réutilisé s'il est disponible. Sinon, le pipeline
+entraîne le BPE sur un échantillon du jeu d'apprentissage.
+
+Les sorties sont dans `artifacts/pretraining_fr_1b/`. La variable `PORTR_1B_DIR`
+permet de choisir un autre volume. L'option **2** accepte aussi deux fichiers
+français `data/train.jsonl` et `data/val.jsonl` placés dans ce dossier. Chaque
+ligne doit contenir un champ `text`.
 
 ### 2. Entraînement
 
@@ -487,28 +484,18 @@ Le manager propose des actions distinctes : `1` état, `2` préparation de la ba
 `10` nouveau SFT depuis la base dans un dossier isolé.
 Lorsque les données sont prêtes, choisir **4** pour démarrer le pré-entraînement.
 
-Pour transférer la base 200M et son SFT sélectionné, copier le dossier
-`artifacts/pretraining_fr/` avec ses poids, son tokenizer, ses données préparées
-et ses rapports. Les poids restent sur disque et Git suit leur
-[inventaire avec les empreintes SHA-256](docs/model-200m.json).
+La base 1B démarre avec des poids nouvellement initialisés. Le SFT part de
+la base 1B entraînée. Le kit Windows et l'inventaire 200M correspondent à la
+release 1.1.1. [Kit Windows 200M](https://github.com/Por-Tra/Portr-AI/releases/tag/v1.1.1) · [Inventaire 200M](docs/model-200m.json).
 
-Pour tester les deux modèles sous Windows, extraire le kit de la
-[release 1.1.1](https://github.com/Por-Tra/Portr-AI/releases/tag/v1.1.1)
-puis ouvrir `Lancer-Portr-AI.cmd`. Le kit comprend Python, PyTorch CPU et le tokenizer.
-Voir les [licences et attributions des données](LICENCES-DONNEES.md).
-
-| Dans `artifacts/pretraining_fr/` | Utilisation |
+| Dans `artifacts/pretraining_fr_1b/` | Utilisation |
 | --- | --- |
 | `models/gpt_final_state.pt` | Poids de base chargés par l'option **7** |
 | `sft/active_run.json` | Run dont l'option **8** charge les poids |
 | `sft/source.jsonl` et `sft/data/` | Corpus choisi et données préparées pour le SFT |
-| `benchmark_200m/benchmark_report.md` | Analyse du pré-entraînement et graphiques dans le même dossier |
-| `sft/evaluation/` | Évaluations, 100 questions de validation et régressions sur 10 questions ouvertes et 98 consignes courtes |
 
-L'option **2** réutilise les caches transférés si les JSONL d'origine sont restés
-sur la machine d'entraînement. L'option **5** lit `sft/source.jsonl`. Pour changer
-de corpus, renseigner `PORTR_SFT_SOURCE`. L'ancien emplacement
-`artifacts/sft/hf_training/20261117/ctx512/source.jsonl` reste reconnu.
+L'option **5** peut réutiliser le corpus SFT de la 1.1.1. Renseigner
+`PORTR_SFT_SOURCE` pour sélectionner un autre fichier JSONL.
 
 Une reprise exige un checkpoint compatible. Les nouveaux checkpoints conservent
 le contrat du run, l'empreinte du tokenizer et les états aléatoires CPU/CUDA.
@@ -517,14 +504,13 @@ de tokens supervisés. Les métriques sont des CSV dans `artifacts/` ;
 `tools/analyze_benchmark.py` produit les graphiques et le rapport.
 La loss train inclut les régularisations et UL ; la perplexité vient de la CE de validation.
 
-En pré-entraînement, un checkpoint de reprise est écrit tous les **200 pas**
-d’optimisation. Le meilleur modèle est choisi selon la cross-entropy calculée
-sur des fenêtres fixes, réparties sur l’ensemble du jeu de validation. À la
-fin, le modèle retenu est évalué sur le jeu complet. Le CSV enregistre cette
-mesure sous `validation_full`, et les poids retenus enregistrent le pas et
-les scores dans `selection`. Le checkpoint de reprise contient les derniers
-poids et l’état de leur optimiseur. Le SFT sélectionne aussi son meilleur modèle
-de validation pour l’inférence.
+En pré-entraînement, un checkpoint de reprise est écrit tous les **500 pas**
+d'optimisation. Le modèle est sélectionné selon la cross-entropy sur un
+échantillon fixe de 64 séquences au maximum. La validation finale utilise
+jusqu'à 1 024 séquences réparties dans le jeu de validation. Le CSV enregistre
+cette mesure sous `validation_full`. Le checkpoint de reprise contient les
+derniers poids et l'état de leur optimiseur. Le SFT sélectionne aussi son
+meilleur modèle de validation pour l'inférence.
 
 Les réponses d'un seul token sont acceptées. La préparation déduplique les paires
 et sépare train/validation par groupes de questions tokenisées : une question
@@ -536,8 +522,8 @@ La préparation échoue si le jeu ne contient qu'un seul groupe de questions.
 avec un champ `group` optionnel pour garder les paraphrases d'une tâche ensemble.
 Un champ `split` explicite (`train`, `dev` ou `val`) conserve les partitions lors
 d'une nouvelle préparation ; les groupes traversant plusieurs partitions sont refusés.
-Le SFT utilise un contexte de 1 024 tokens, avec des micro-batches CUDA de
-2 séquences et une accumulation sur 32 micro-batches. Sa loss donne le même
+Le SFT utilise un contexte de 2 048 tokens, avec des micro-batches CUDA d'une
+séquence et une accumulation sur 64 micro-batches. Sa loss donne le même
 poids à chaque exemple.
 
 L'expérience précédente sur **50 800 exemples** combinait des instructions
@@ -568,7 +554,7 @@ utilisent le même filtre anti-répétition, réglé par `INFER_NO_REPEAT_NGRAM_
 
 `tools/visualize_model_embeddings.py` crée une carte HTML interactive autonome,
 avec recherche, sélection d'un point et voisins par similarité cosinus. Il charge
-par défaut le **SFT actuellement sélectionné** dans `artifacts/pretraining_fr/sft/active_run.json`,
+par défaut le **SFT actuellement sélectionné** dans `artifacts/pretraining_fr_1b/sft/active_run.json`,
 sans lancer d'entraînement. `--model base` choisit la base ; un chemin `.pt`
 permet de sélectionner un autre artefact. L'ancien `tools/visualize_embeddings.py`
 reste disponible.
@@ -641,27 +627,28 @@ Les variables globales de `main.py` définissent l'architecture, les données et
 | Paramètre | Valeur par défaut | Description |
 |---|---|---|
 | `VOCAB_SIZE` | 32 000 | Taille du vocabulaire BPE |
-| `EMBEDDING_DIM` | 896 | Dimension des embeddings |
-| `NUM_HEADS` | 14 | Têtes d'attention |
-| `NUM_BLOCKS` | 18 | Blocs Transformer |
-| `SEQ_LENGTH` | 1 024 | Longueur du contexte |
-| `dropout` | 0.1 | Taux de dropout |
-| Paramètres totaux | 203 064 064 | Configuration actuelle avec poids d'embedding partagés |
+| `EMBEDDING_DIM` | 1 920 | Dimension des embeddings |
+| `NUM_HEADS` | 15 | Têtes d'attention de dimension 128 |
+| `NUM_BLOCKS` | 21 | Blocs Transformer |
+| `SEQ_LENGTH` | 2 048 | Longueur du contexte |
+| `DROPOUT` | 0.05 | Taux de dropout |
+| Paramètres totaux | 994 510 080 | Les poids partagés sont comptés une fois |
 
 **Entraînement**
 
 | Paramètre | Valeur par défaut | Description |
 |---|---|---|
-| `BATCH_SIZE_CUDA` / `BATCH_SIZE_CPU` | 2 / 1 | Taille de batch par micro-pas |
-| `GRAD_ACCUM_STEPS_CUDA` / `GRAD_ACCUM_STEPS_CPU` | 16 / 32 | 32 séquences par pas complet |
-| `LEARNING_RATE` | 3e-4 | Learning rate maximal (décroissance cosinus) |
+| `BATCH_SIZE_CUDA` / `BATCH_SIZE_CPU` | 1 / 1 | Taille de batch par micro-pas |
+| `GRAD_ACCUM_STEPS_CUDA` / `GRAD_ACCUM_STEPS_CPU` | 64 / 32 | 131 072 tokens par pas complet sous CUDA |
+| `ACTIVATION_CHECKPOINTING` | True | Recalcule les activations des blocs pour économiser la VRAM |
+| `LEARNING_RATE` | 2e-4 | Taux d'apprentissage maximal (décroissance cosinus) |
 | `WEIGHT_DECAY` | 0.1 | AdamW, appliqué aux poids 2D uniquement |
 | `EPOCHS` | 1 | Nombre d'epochs |
 | `WARMUP_RATIO` | 0.02 | Warmup linéaire, 2 % des pas d'optimisation |
 | `LABEL_SMOOTHING` | 0.1 | Réduit la sur-confiance |
 | `Z_LOSS_WEIGHT` | 1e-4 | Stabilisation des logits |
 | `USE_AMP` | True | BF16 si le GPU CUDA le permet, sinon FP16 |
-| `CHECKPOINT_EVERY_STEPS` | 200 | Fréquence des checkpoints asynchrones, en pas d’optimisation |
+| `CHECKPOINT_EVERY_STEPS` | 500 | Fréquence des checkpoints asynchrones, en pas d’optimisation |
 | `RESUME_FROM_CHECKPOINT` | True | Reprise depuis le dernier checkpoint |
 
 **Anti-répétition obligatoire pendant l'entraînement : unlikelihood**
@@ -739,7 +726,7 @@ d'un run complet ; protocole et limites figurent dans la documentation liée.
 | Attention | Flash Attention (`sdpa`), KV cache, `is_causal` désactivé au décodage | 2 à 4 fois moins de VRAM, aucun recalcul du passé |
 | Entraînement | Précision mixte avec `GradScaler`, accumulation de gradients, AdamW fusionné avec groupes decay/no-decay, schedule cosinus avec warmup | Entraînement stable et grand batch effectif malgré une VRAM limitée |
 | E/S | Checkpoints asynchrones, attente finale et erreurs remontées | Snapshot CPU et écriture disque en arrière-plan |
-| Données | Filtre léger, split validation par hash de document, EOS entre documents, encodage en streaming, cache binaire mémoire-mappé (`int32`) | Corpus jamais chargé entièrement en RAM |
+| Données | Filtre léger, split validation par hash de document, EOS entre documents, encodage en streaming, cache binaire mémoire-mappé (`uint16` pour Hugging Face) | Corpus jamais chargé entièrement en RAM |
 
 Le flag `is_causal` doit être à `False` au décodage (quand `past_kv is not None`), sinon tout le KV cache est masqué et ignoré.
 
@@ -794,8 +781,9 @@ Portr-AI/
 
 ## Licences et attributions des données
 
-Le [fichier de licences de la release 1.1.1](LICENCES-DONNEES.md) détaille les
-sources du pré-entraînement et des données SFT.
+Le tableau couvre Fineweb2-HQ pour le 1B ainsi que les compléments historiques
+de la 1.1.1. Les sources du corpus SFT sont détaillées dans les attributions
+de la 1.1.1. [Licences et attributions de la 1.1.1](LICENCES-DONNEES.md).
 
 | Source | Données utilisées | Licence et crédit |
 |---|---|---|
@@ -803,10 +791,9 @@ sources du pré-entraînement et des données SFT.
 | [Romans français du XIXᵉ siècle, phuvey](https://huggingface.co/datasets/phuvey/romans-francais-19e/tree/fc371b434691f35e0dc4084ee032aa9b3c3f60fb) | Jeux `train` et `validation`, dédupliqués avant tokenisation | Œuvres dans le domaine public en France selon la fiche. Sélection et mise en forme sous [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). Crédit à phuvey, aux auteurs des œuvres et aux bénévoles du Project Gutenberg. |
 | [Wikimedia Wikipedia](https://huggingface.co/datasets/wikimedia/wikipedia/tree/b04c8d1ceb2f5cd4588862100d08de323dccfbaa/20231101.fr) | Fichier `train-00011-of-00017.parquet` du dump français du 1er novembre 2023, articles sélectionnés, dédupliqués et tokenisés | Crédit aux contributeurs de chaque article via l’URL d’origine. La fiche indique [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) et, selon le texte, [GFDL](https://www.gnu.org/licenses/fdl-1.3.html). Voir les [conditions de réutilisation de Wikimedia](https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use#7._Licensing_of_Content). |
 
-Les JSONL dans `artifacts/pretraining_fr/corpus_additions/` conservent les titres,
-les URL d’origine et les licences. Leur `sources.json` enregistre les révisions et
-les jeux utilisés. Le pipeline d’entraînement enregistre ces crédits dans
-`data_sources`. Le kit d’inférence inclut `LICENCES-DONNEES.md`.
+Les manifestes du cache 1B enregistrent la révision Fineweb2-HQ. L'entraînement
+recopie sa provenance dans `data_sources`. Les révisions des compléments 200M
+figurent dans `artifacts/pretraining_fr/corpus_additions/sources.json`.
 
 - Bettina Messmer, Vinko Sabolčec et Martin Jaggi (2025), [Enhancing Multilingual LLM Pretraining with Model-Based Data Selection](https://arxiv.org/abs/2502.10361).
 - Wikimedia Foundation, [Wikimedia Downloads](https://dumps.wikimedia.org/), dump français du 1er novembre 2023.

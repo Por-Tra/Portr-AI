@@ -9,9 +9,9 @@
 
 auteur : @ChatGPT(LLM)
 
-File name : test_pretraining_200m.py
+File name : test_pretraining.py
 
-Checks for the controls and statistics used in the pretraining investigation.
+Checks for model configuration, corpus preparation and pretraining validation.
 
 """
 
@@ -33,18 +33,71 @@ from tokenizer.normalization import FRENCH_NORMALIZATION, LEGACY_NORMALIZATION, 
 from tokenizer.tokenizer import Tokenizer
 
 
-class Pretraining200MTests(unittest.TestCase):
+class PretrainingTests(unittest.TestCase):
     def test_global_configuration_builds_the_32k_model(self):
         with torch.device("meta"):
-            model = main.GPT(
-                main.VOCAB_SIZE, main.SEQ_LENGTH, main.EMBEDDING_DIM,
-                main.NUM_HEADS, main.NUM_BLOCKS, main.DROPOUT,
-            )
+            model = main._new_base_model()
         self.assertEqual(main.VOCAB_SIZE, 32_000)
-        self.assertEqual(sum(parameter.numel() for parameter in model.parameters()), 203_064_064)
+        self.assertEqual(main._base_parameter_count(), 994_510_080)
         self.assertIs(model.embedding.token_emb.weight, model.output_head.weight)
-        self.assertEqual(main.BATCH_SIZE_CUDA * main.GRAD_ACCUM_STEPS_CUDA * main.SEQ_LENGTH, 32_768)
-        self.assertEqual(main.CHECKPOINT_EVERY_STEPS, 200)
+        self.assertTrue(model.activation_checkpointing)
+        self.assertEqual(model.blocks[0].attention.head_dim, 128)
+        self.assertEqual(main.BATCH_SIZE_CUDA * main.GRAD_ACCUM_STEPS_CUDA * main.SEQ_LENGTH, 131_072)
+
+    def test_activation_checkpointing_preserves_gradients_with_dropout(self):
+        model = main.GPT(16, 8, embedding_dim=16, num_heads=2, num_blocks=2, dropout=0.1)
+        tokens = torch.arange(8).unsqueeze(0)
+        torch.manual_seed(13)
+        expected = model(tokens)
+        expected.square().mean().backward()
+        gradients = [p.grad.clone() for p in model.parameters()]
+        model.zero_grad(set_to_none=True)
+
+        model.activation_checkpointing = True
+        torch.manual_seed(13)
+        actual = model(tokens)
+        actual.square().mean().backward()
+        torch.testing.assert_close(actual, expected)
+        for parameter, gradient in zip(model.parameters(), gradients):
+            torch.testing.assert_close(parameter.grad, gradient)
+
+    def test_hugging_face_menu_writes_a_compact_cache_and_builds_loaders(self):
+        text = "Une série de petits textes en français, avec des mots variés pour le test."
+        tokenizer = Tokenizer(normalization=FRENCH_NORMALIZATION)
+        tokenizer.train([text] * 4, target_vocab_size=48)
+        expected = tokenizer.encode(text) + [tokenizer.get_token_to_id()["<EOS>"]]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seed_path, tokenizer_path = root / "seed.json", root / "bpe.json"
+            tokenizer.save(seed_path)
+            cache_dir = root / "cache"
+            rows = [("train", text), ("val", text)]
+            with patch.multiple(
+                main, VOCAB_SIZE=tokenizer.vocab_size(), SEQ_LENGTH=4,
+                PRETRAIN_TOKEN_BUDGET=2 * len(expected), PRETRAIN_TOKENIZER_SAMPLE_BYTES=1024,
+                PRETRAIN_TOKENIZER_SEED_PATH=seed_path, TOKENIZER_MODEL_PATH=tokenizer_path,
+                PRETRAIN_TOKENIZER_SAMPLE_PATH=root / "data/tokenizer_sample.jsonl",
+                DATASET_JSONL_PATH=root / "data/train.jsonl", VAL_DATASET_JSONL_PATH=root / "data/val.jsonl",
+                PREPARED_CACHE_DIR=cache_dir, CHECKPOINT_DIR=root / "checkpoints", FINAL_MODEL_DIR=root / "models",
+            ), patch.object(prepare_data, "get_dataset_split_names", return_value=["fr"]), patch.object(
+                prepare_data, "stream_documents", return_value=iter(rows),
+            ) as stream, patch.object(prepare_data, "is_validation", side_effect=lambda doc, _: doc == "val"), patch(
+                "builtins.input", return_value="2",
+            ):
+                self.assertEqual(main.main(), 0)
+                stream.assert_called_once_with("fr", main.SEED, main.PRETRAIN_HF_REVISION)
+                self.assertEqual(main._base_data_counts(), dict.fromkeys(("train", "val"), len(expected)))
+                for split in ("train", "val"):
+                    payload = json.loads((cache_dir / f"{split}_tokens.json").read_text(encoding="utf-8"))
+                    self.assertEqual(payload["dtype"], "uint16")
+                    self.assertEqual((cache_dir / f"{split}_tokens.bin").stat().st_size, 2 * len(expected))
+                self.assertFalse((root / "data").exists())
+                loaders = main._build_dataloaders(Tokenizer.load(tokenizer_path), torch.device("cpu"))
+                x, y = next(iter(loaders[1]))
+                self.assertEqual(x.dtype, torch.long)
+                self.assertEqual(x.tolist(), [expected[:4]])
+                self.assertEqual(y.tolist(), [expected[1:5]])
+                del loaders
 
     def test_validation_sample_is_fixed_and_spans_the_split(self):
         full = DataLoader(torch.arange(100), batch_size=2)

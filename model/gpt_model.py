@@ -36,6 +36,7 @@ from typing import Optional, List, Tuple
 
 import torch
 import torch.nn as nn
+from torch.utils.checkpoint import checkpoint
 
 try:
     from .embedding import Embedding
@@ -71,6 +72,7 @@ class GPT(nn.Module):
         self.seq_length = seq_length
         self.embedding_dim = embedding_dim
         self.num_blocks = num_blocks
+        self.activation_checkpointing = False
 
         #* Embedding 
         self.embedding = Embedding(
@@ -208,8 +210,12 @@ class GPT(nn.Module):
         """
         x = self.embedding(tokens)
 
-        for block in self.blocks:
-            x, _ = block(x, use_cache=False)
+        if self.activation_checkpointing and self.training and torch.is_grad_enabled():
+            for block in self.blocks:
+                x, _ = checkpoint(block, x, use_reentrant=False)
+        else:
+            for block in self.blocks:
+                x, _ = block(x)
 
         x = self.final_ln(x)
         return self.output_head(x)

@@ -28,6 +28,7 @@ import torch
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 MAX_TORCH_MMAP_BYTES = 2**31 - 1
+TOKEN_CACHE_DTYPES = {"int32": np.dtype("<i4"), "uint16": np.dtype("<u2")}
 
 
 def atomic_json(path, value):
@@ -103,8 +104,9 @@ def load_token_cache(manifest, tokenizer, *, allow_empty=False):
     try:
         payload = json.loads(manifest.read_text(encoding="utf-8"))
         count = payload["token_count"]
+        dtype = TOKEN_CACHE_DTYPES.get(payload.get("dtype"))
 
-        if payload.get("dtype") != "int32" or type(count) is not int or count < 0 or (count == 0 and not allow_empty):
+        if dtype is None or type(count) is not int or count < 0 or (count == 0 and not allow_empty):
             raise ValueError("dtype ou token_count invalide")
         
         raw_path = payload["bin_path"]
@@ -121,7 +123,8 @@ def load_token_cache(manifest, tokenizer, *, allow_empty=False):
             candidates = (manifest.parent / relative, manifest.parent / relative.name, ROOT_DIR / relative)
             binary = next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
 
-        if not binary.is_file() or binary.stat().st_size != count * 4:
+        size_bytes = count * dtype.itemsize
+        if not binary.is_file() or binary.stat().st_size != size_bytes:
             raise ValueError("binaire absent ou taille incoherente")
         
         if payload.get("tokenizer_fingerprint"):
@@ -130,10 +133,12 @@ def load_token_cache(manifest, tokenizer, *, allow_empty=False):
             if tokenizer.fingerprint(vocab_size=size) != payload["tokenizer_fingerprint"]:
                 raise ValueError("Tokenizer incompatible avec les tokens encodes")
             
-        if count * 4 > MAX_TORCH_MMAP_BYTES:
+        if count == 0:
+            return torch.empty(0, dtype=torch.int32)
+        if payload["dtype"] == "uint16" or size_bytes > MAX_TORCH_MMAP_BYTES:
             # Windows can reserve page-file space for the entire copy-on-write mapping.
             # TextDataset copies only the windows it needs from this read-only map.
-            return np.memmap(binary, dtype=np.int32, mode="r", shape=(count,))
+            return np.memmap(binary, dtype=dtype, mode="r", shape=(count,))
         return torch.from_file(str(binary), shared=False, size=count, dtype=torch.int32)
     
     except (OSError, ValueError, KeyError, TypeError, StopIteration) as exc:

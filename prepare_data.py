@@ -42,7 +42,7 @@ from tqdm import tqdm
 
 from tokenizer.tokenizer import Tokenizer
 from tokenizer.normalization import LEGACY_NORMALIZATION, normalize_text
-from data.artifacts import atomic_json, file_identity, load_token_cache
+from data.artifacts import TOKEN_CACHE_DTYPES, atomic_json, file_identity, load_token_cache
 
 
 DATASET_NAME = "OpenLLM-France/Luciole-Training-Dataset"
@@ -100,7 +100,8 @@ def stream_documents(split, seed, revision=None):
         DATASET_CONFIG,
         split=split,
         streaming=True,
-        revision=revision
+        revision=revision,
+        columns=["id", "text"],
     ).shuffle(seed=seed, buffer_size=10_000)
 
     for doc in dataset:
@@ -162,7 +163,7 @@ def iter_jsonl(path):
 
 
 def write_jsonl_and_count(split, seed, output_dir, cache_dir, token_budget, tokenizer, val_percent,
-                          *, revision=None, min_split_tokens=None, encode=None):
+                          *, revision=None, min_split_tokens=None, encode=None, token_dtype="int32"):
     """ Ecrit les documents dans des fichiers JSONL séparés pour l'entraînement et la validation, en respectant le budget de tokens.
 
     Args:
@@ -176,21 +177,27 @@ def write_jsonl_and_count(split, seed, output_dir, cache_dir, token_budget, toke
     Returns:
         tuple[int, int, int]: nombre total de documents, nombre de tokens pour l'entraînement, nombre de tokens pour la validation
     """
-    output_dir.mkdir(parents=True, exist_ok=True)
+    vocab_size = max(tokenizer.get_token_to_id().values()) + 1
+    if token_dtype == "uint16" and vocab_size > 65_536:
+        raise ValueError("Le cache uint16 accepte au maximum 65 536 IDs.")
+    typecode = {"int32": "i", "uint16": "H"}[token_dtype]
     cache_dir.mkdir(parents=True, exist_ok=True)
     pending_path = cache_dir / PREPARATION_PENDING_NAME
     pending_path.write_text("Preparation incomplete: ne pas utiliser les caches.\n", encoding="utf-8")
     splits = ("train", "val")
-    buffers = {split_name: array("i") for split_name in splits}
+    buffers = {split_name: array(typecode) for split_name in splits}
     counts = {"train": 0, "val": 0}
     documents = 0
     encode = encode or tokenizer.encode
     eos_id = tokenizer.get_token_to_id()[EOS_TOKEN]
     with ExitStack() as stack:
-        handles = {
-            name: stack.enter_context((output_dir / f"{name}.jsonl").open("w", encoding="utf-8"))
-            for name in splits
-        }
+        handles = {}
+        if output_dir is not None:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            handles = {
+                name: stack.enter_context((output_dir / f"{name}.jsonl").open("w", encoding="utf-8"))
+                for name in splits
+            }
         binary_handles = {
             name: stack.enter_context((cache_dir / f"{name}_tokens.bin").open("wb"))
             for name in splits
@@ -204,7 +211,8 @@ def write_jsonl_and_count(split, seed, output_dir, cache_dir, token_budget, toke
             encoded_count = len(encoded)
 
             target = "val" if is_validation(doc_id, val_percent) else "train"
-            handles[target].write(json.dumps({"id": doc_id, "text": text}, ensure_ascii=False) + "\n")
+            if handles:
+                handles[target].write(json.dumps({"id": doc_id, "text": text}, ensure_ascii=False) + "\n")
             buffers[target].extend(encoded)
             counts[target] += encoded_count
             documents += 1
@@ -212,7 +220,7 @@ def write_jsonl_and_count(split, seed, output_dir, cache_dir, token_budget, toke
 
             if len(buffers[target]) >= 1_000_000:
                 buffers[target].tofile(binary_handles[target])
-                buffers[target] = array("i")
+                buffers[target] = array(typecode)
             if counts["train"] + counts["val"] >= token_budget:
                 break
 
@@ -229,14 +237,15 @@ def write_jsonl_and_count(split, seed, output_dir, cache_dir, token_budget, toke
 
     # Publish manifests only after the entire stream and file closing succeeded.
     # On error the pending marker remains, even if older manifests still exist.
+    fingerprint = tokenizer.fingerprint()
     for split_name in splits:
         atomic_json(cache_dir / f"{split_name}_tokens.json", {
                     "split": split_name,
                     "token_count": counts[split_name],
-                    "dtype": "int32",
+                    "dtype": token_dtype,
                     "bin_path": f"{split_name}_tokens.bin",
-                    "tokenizer_fingerprint": tokenizer.fingerprint(),
-                    "tokenizer_vocab_size": max(tokenizer.get_token_to_id().values()) + 1,
+                    "tokenizer_fingerprint": fingerprint,
+                    "tokenizer_vocab_size": vocab_size,
                     "source": {"dataset": DATASET_NAME, "config": DATASET_CONFIG, "split": split,
                                "revision": revision, "seed": seed, "val_percent": val_percent}
                 })
@@ -355,9 +364,9 @@ def prepare_local_dataset(train_path, val_path, cache_dir, tokenizer_path, vocab
             if seed.normalization != normalization:
                 seed = _filter_tokenizer_seed(seed, normalization)
             seed_ids = seed.get_token_to_id()
-            if len(seed_ids) < vocab_size and set(seed_ids.values()) == set(range(len(seed_ids))):
+            if len(seed_ids) <= vocab_size and set(seed_ids.values()) == set(range(len(seed_ids))):
                 tokenizer = seed
-                extend_vocab = True
+                extend_vocab = len(seed_ids) < vocab_size
 
         sample_source = sample_path if sample_path.is_file() else train_path
 
@@ -369,7 +378,8 @@ def prepare_local_dataset(train_path, val_path, cache_dir, tokenizer_path, vocab
                 if total >= sample_bytes:
                     break
 
-        tokenizer.train(sample_texts(), target_vocab_size=vocab_size, verbose=True, extend_vocab=extend_vocab)
+        if tokenizer.vocab_size() < vocab_size:
+            tokenizer.train(sample_texts(), target_vocab_size=vocab_size, verbose=True, extend_vocab=extend_vocab)
         if set(tokenizer.get_token_to_id().values()) != set(range(vocab_size)):
             raise ValueError(f"Le BPE n'a pas atteint {vocab_size:,} IDs consecutifs.")
         temporary = tokenizer_path.with_suffix(".json.tmp")
@@ -428,7 +438,8 @@ def prepare_dataset(split=DEFAULT_SPLIT, token_budget=DEFAULT_TOKEN_BUDGET,
                     tokenizer_sample_bytes=DEFAULT_TOKENIZER_SAMPLE_BYTES, val_percent=DEFAULT_VAL_PERCENT, 
                     seed=DEFAULT_SEED, output_dir=DEFAULT_OUTPUT_DIR, cache_dir=DEFAULT_CACHE_DIR, 
                     tokenizer_path=DEFAULT_TOKENIZER_PATH, vocab_size=16_000,
-                    *, revision=None, min_split_tokens=None):
+                    *, revision=None, min_split_tokens=None, tokenizer_seed_path=None,
+                    normalization=LEGACY_NORMALIZATION, write_documents=True, token_dtype="int32"):
     """ Prépare le dataset pour l'entraînement d'un modèle de langage.
 
     Args:
@@ -451,6 +462,18 @@ def prepare_dataset(split=DEFAULT_SPLIT, token_budget=DEFAULT_TOKEN_BUDGET,
     if token_budget <= 0 or tokenizer_sample_bytes <= 0 or vocab_size < len(Tokenizer().special_tokens):
         raise ValueError("Budgets et taille de vocabulaire invalides")
 
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    if not write_documents:
+        required_bytes = token_budget * TOKEN_CACHE_DTYPES[token_dtype].itemsize
+        existing_bytes = sum((cache_dir / f"{name}_tokens.bin").stat().st_size
+                             for name in ("train", "val") if (cache_dir / f"{name}_tokens.bin").is_file())
+        available_bytes = shutil.disk_usage(cache_dir).free + existing_bytes
+        if available_bytes < required_bytes + tokenizer_sample_bytes:
+            raise RuntimeError(
+                f"Espace insuffisant pour {cache_dir}: {required_bytes / 10**9:.1f} Go pour les tokens "
+                f"et de la marge pour le tokenizer, {available_bytes / 10**9:.1f} Go disponibles."
+            )
+
     print(f"[prepare:1/6] verification des splits: {DATASET_NAME} / {DATASET_CONFIG}")
     try:
         available_splits = get_dataset_split_names(DATASET_NAME, DATASET_CONFIG, revision=revision)
@@ -460,35 +483,40 @@ def prepare_dataset(split=DEFAULT_SPLIT, token_budget=DEFAULT_TOKEN_BUDGET,
     if split not in available_splits:
         raise ValueError(f"Split '{split}' absent. Choisir parmi: {available_splits}")
 
-    cache_dir.mkdir(parents=True, exist_ok=True)
     (cache_dir / PREPARATION_PENDING_NAME).write_text(
         "Preparation incomplete: tokenizer et caches en cours de remplacement.\n", encoding="utf-8"
     )
-    sample_path = output_dir / "tokenizer_sample.jsonl"
-    print(f"[prepare:2/6] echantillonnage du split '{split}' ({tokenizer_sample_bytes / 1024**2:.0f} MiB maximum)")
-    sample_bytes = write_tokenizer_sample(split, seed, sample_path, tokenizer_sample_bytes, val_percent, revision)
+    if tokenizer_seed_path is not None and tokenizer_seed_path.is_file():
+        tokenizer = Tokenizer.load(tokenizer_seed_path)
+        if tokenizer.normalization != normalization:
+            raise ValueError(f"Normalisation incompatible pour {tokenizer_seed_path}.")
+        print(f"[prepare] reutilisation du tokenizer {tokenizer_seed_path}")
+    else:
+        sample_path = output_dir / "tokenizer_sample.jsonl"
+        print(f"[prepare:2/6] echantillonnage du split '{split}' ({tokenizer_sample_bytes / 1024**2:.0f} MiB maximum)")
+        sample_bytes = write_tokenizer_sample(split, seed, sample_path, tokenizer_sample_bytes, val_percent, revision)
+        if sample_bytes == 0:
+            raise ValueError("Echantillon tokenizer vide: aucune donnee exploitable")
 
-    if sample_bytes == 0: raise ValueError("Echantillon tokenizer vide: aucune donnee exploitable")
-    
-    print(f"[prepare:3/6] echantillon termine: {sample_bytes / 1024**2:.1f} MiB dans {sample_path}")
-    print(f"[prepare:4/6] entrainement BPE (vocabulaire cible: {vocab_size})")
-    tokenizer = Tokenizer()
-    tokenizer.train(
-        (text for _, text in iter_jsonl(sample_path)),
-        target_vocab_size=vocab_size,
-        min_pair_freq=2,
-        verbose=True,
-    )
+        print(f"[prepare:3/6] echantillon termine: {sample_bytes / 1024**2:.1f} MiB dans {sample_path}")
+        print(f"[prepare:4/6] entrainement BPE (vocabulaire cible: {vocab_size})")
+        tokenizer = Tokenizer(normalization=normalization)
+        tokenizer.train(
+            (text for _, text in iter_jsonl(sample_path)),
+            target_vocab_size=vocab_size,
+            min_pair_freq=2,
+            verbose=True,
+        )
 
-    if min_split_tokens is not None and len(tokenizer.get_token_to_id()) != vocab_size:
+    if min_split_tokens is not None and set(tokenizer.get_token_to_id().values()) != set(range(vocab_size)):
         raise ValueError(f"Le tokenizer BPE n'a pas atteint les {vocab_size:,} tokens demandes.")
-    tokenizer.save(str(tokenizer_path))
+    tokenizer.save(tokenizer_path)
     print(f"[prepare:5/6] tokenizer sauvegarde: {tokenizer_path}")
 
     print(f"[prepare:6/6] collecte + encodage jusqu'a {token_budget:,} tokens")
     documents, train_tokens, val_tokens = write_jsonl_and_count(
-        split, seed, output_dir, cache_dir, token_budget, tokenizer, val_percent,
-        revision=revision, min_split_tokens=min_split_tokens, encode=tokenizer.cached_encoder(),
+        split, seed, output_dir if write_documents else None, cache_dir, token_budget, tokenizer, val_percent,
+        revision=revision, min_split_tokens=min_split_tokens, encode=tokenizer.cached_encoder(), token_dtype=token_dtype,
     )
     print(f"Prepared {documents:,} documents; train={train_tokens:,} tokens, val={val_tokens:,} tokens.")
 

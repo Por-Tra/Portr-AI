@@ -276,8 +276,6 @@ def _async_save(payload: dict, path: Path):
         path (Path): Chemin du fichier de checkpoint final.
     """
     global _pending_save
-    wait_for_pending_checkpoint()
-
     def _write():
         global _pending_save_error
         try:
@@ -331,12 +329,12 @@ def save_checkpoint(model: torch.nn.Module, optimizer: torch.optim.Optimizer, sc
     if unlikelihood_settings is not None:
         payload["unlikelihood_settings"] = unlikelihood_settings
 
+    wait_for_pending_checkpoint()
     payload = _to_cpu_snapshot(payload)
 
     if async_write:
         _async_save(payload, checkpoint_path)
     else:
-        wait_for_pending_checkpoint()
         _atomic_save(payload, checkpoint_path)
 
 
@@ -909,7 +907,7 @@ def train_model(model: torch.nn.Module, dataloader, optimizer: torch.optim.Optim
                 del best_payload
 
         try:
-            print(f"[eval] validation complete du modele au pas {selection_step}")
+            print(f"[eval] validation finale du modele au pas {selection_step}")
             loss = evaluate(model, full_val_dataloader, eval_loss_fn, device, use_amp, amp_dtype)
             history["full_val_loss"] = loss
             if best_selection is not None:

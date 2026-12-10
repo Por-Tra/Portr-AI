@@ -37,6 +37,7 @@ description du script:
 """
 
 
+import numpy as np
 import torch
 from torch.utils.data import Dataset, Sampler
 
@@ -73,6 +74,8 @@ class TextDataset(Dataset):
         #& une conversion Python intermediaire qui coute en RAM.
         if isinstance(x, torch.Tensor) and isinstance(y, torch.Tensor):
             return x.to(torch.long), y.to(torch.long)
+        if isinstance(x, np.ndarray):
+            return torch.from_numpy(x.astype(np.int64)), torch.from_numpy(y.astype(np.int64))
 
         return torch.tensor(x, dtype=torch.long), torch.tensor(y, dtype=torch.long)
 
@@ -128,7 +131,8 @@ class ResumableRandomSampler(Sampler[int]):
 
         if not self.replacement:
             perm = torch.randperm(self.num_samples, generator=g)
-            yield from perm[start:].tolist()
+            for offset in range(start, self.num_samples, self._CHUNK):
+                yield from perm[offset:offset + self._CHUNK].tolist()
             return
 
         produced = 0
