@@ -157,7 +157,7 @@ function site(lang, version) {
   <header class="section-heading">
     <h2 class="display" id="embedding-title">Embeddings.</h2>
     <p>${latest
-      ? t('Chaque carte affiche 5 000 des 32 000 tokens. Recherche un token pour examiner ses voisins par similarité cosinus.', 'Each map shows 5,000 of the 32,000 tokens. Search for a token to inspect its cosine-similarity neighbors.')
+      ? t('Les cartes affichent 2 000 tokens en 2D et 1 000 en 3D. Sélectionne un token pour examiner ses voisins calculés sur tout le vocabulaire.', 'The maps show 2,000 tokens in 2D and 1,000 in 3D. Select a token to inspect its neighbors across the full vocabulary.')
       : t('Explore la carte en survolant les points. Utilise la molette pour zoomer et, en 3D, fais glisser la carte pour la faire pivoter.', 'Hover over points to explore. Scroll to zoom and drag to rotate the 3D map.')}</p>
   </header>
   <div class="embedding-grid">${groups}

@@ -29,6 +29,7 @@ for (const path of process.argv.slice(2)) {
   const restyles = [];
   const context = vm.createContext({
     document: { getElementById: get, createElement: () => new Element() },
+    performance: { now: () => 0 },
     Plotly: { restyle: (...args) => restyles.push(args) },
   });
   new vm.Script(scripts.at(-1)[1]).runInContext(context);
@@ -42,11 +43,28 @@ for (const path of process.argv.slice(2)) {
   assert.equal(get('selected').textContent, row.token);
   assert.equal(get('neighbor-list').children.length, data.neighbors[i].length);
   const overlay = restyles.at(-1)[1];
-  assert.equal(overlay.x[0][0], data.coordinates[i][0]);
-  assert.equal(overlay.y[0][0], data.coordinates[i][1]);
-  if (data.dims === 3) assert.equal(overlay.z[0][0], data.coordinates[i][2]);
+  assert.equal(overlay.x[1][0], data.coordinates[i][0]);
+  assert.equal(overlay.y[1][0], data.coordinates[i][1]);
+  if (data.dims === 3) {
+    assert.equal(overlay.z[1][0], data.coordinates[i][2]);
+    const pointer = {clientX: 120, clientY: 70, pointerId: 1, isPrimary: true,
+      button: 0, target: {closest: () => true}};
+    const events = get('embedding-map').listeners;
+    events.pointermove(pointer);
+    events.plotly_hover({points: [{customdata: 0}]});
+    events.pointerdown(pointer);
+    events.pointermove({...pointer, clientX: 150});
+    events.pointerup({...pointer, clientX: 150});
+    assert.equal(get('selected').textContent, row.token);
+    events.plotly_unhover();
+    events.pointerdown(pointer);
+    events.pointerup(pointer);
+    assert.equal(get('selected').textContent, row.token);
+    events.plotly_hover({points: [{customdata: 0}]}); // First hit arrives after release.
+  } else {
+    get('embedding-map').listeners.plotly_click({points: [{pointNumber: 0, fullData: {customdata: [0]}}]});
+  }
 
-  get('embedding-map').listeners.plotly_click({points: [{customdata: 0}]});
   assert.equal(get('selected').textContent, data.rows[data.indices[0]].token);
   const neighborButton = get('neighbor-list').children.find(button => !button.disabled);
   if (neighborButton) neighborButton.onclick();

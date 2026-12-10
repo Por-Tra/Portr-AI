@@ -575,7 +575,7 @@ reste disponible.
 
 ```powershell
 python tools/visualize_model_embeddings.py
-python tools/visualize_model_embeddings.py --model base --dims 3 --max-points 5000
+python tools/visualize_model_embeddings.py --model base --dims 3
 python tools/visualize_model_embeddings.py --kind positions
 python tools/visualize_model_embeddings.py --kind contextual --text "Le chat dort." --text "Le chat mange."
 ```
@@ -583,8 +583,9 @@ python tools/visualize_model_embeddings.py --kind contextual --text "Le chat dor
 Les sorties sont dans `artifacts/visualizations/embeddings/`. Ouvrir le fichier
 `.html` dans un navigateur, sans serveur et sans connexion Internet. `--open`
 l'ouvre automatiquement. Le fichier `.json` voisin conserve les réglages et
-l'empreinte de la version lue du modèle. Le fichier est chargé en une seule
-image mémoire ; un entraînement qui le remplace ensuite ne modifie pas la carte.
+l'empreinte de la version lue du modèle. L'outil calcule l'empreinte et lit les
+poids depuis le même fichier ouvert. Un remplacement ultérieur des poids ne
+modifie pas la carte.
 Relancer l'outil pour visualiser de nouveaux poids. `--export-vectors` ajoute un fichier `.npz` contenant
 les vecteurs affichés, leurs indices et les coordonnées projetées.
 
@@ -600,8 +601,10 @@ La projection PCA 2D est le défaut ; `--dims 3` active la 3D et `--method umap`
 utilise UMAP si le paquet optionnel `umap-learn` est installé. Les vecteurs sont
 normalisés L2 pour la projection (`--no-normalize` désactive ce choix). Les
 voisins sont calculés exactement dans les dimensions originales, parmi tous
-les vecteurs du mode choisi, même si `--max-points` limite l'affichage à un
-échantillon reproductible. Les vecteurs nuls sont exclus des similarités.
+les vecteurs du mode choisi. L'affichage utilise par défaut un échantillon
+reproductible de 2 000 points en 2D et de 1 000 en 3D. `--max-points` ajuste
+la limite et `--max-points 0` affiche tous les points. Les vecteurs nuls sont
+exclus des similarités.
 La proximité sur une carte réduite ne garantit pas une proximité sémantique ;
 les tokens BPE peuvent être des fragments et les cartes séparées ne sont pas
 alignées pour comparer directement leurs coordonnées.

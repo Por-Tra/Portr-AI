@@ -38,6 +38,8 @@ function localizePlot() {
 
 function setupExplorer() {
   const data = JSON.parse(get('embedding-data').textContent);
+  const formatCount = new Intl.NumberFormat(t('fr-FR', 'en-GB')).format;
+  const total = formatCount(data.total ?? data.rows.length);
   const displayed = new Map(data.indices.map((id, i) => [id, i]));
   const search = get('search');
   const results = get('results');
@@ -56,10 +58,10 @@ function setupExplorer() {
     'Clique sur un point ou recherche un token pour examiner ses voisins.',
     'Click a point or search for a token to inspect its neighbors.',
   ));
-  setText('.stats div:nth-child(1) span', t('points affichés / 32 000', 'points shown / 32,000'));
+  setText('.stats div:nth-child(1) span', t('points affichés / ', 'points shown / ') + total);
   setText('.stats div:nth-child(2) span', t('dimensions d’origine', 'original dimensions'));
   setText('.stats div:nth-child(3) span', t('tokens de contexte', 'context tokens'));
-  setText('.stats div:nth-child(1) b', t('5 000', '5,000'));
+  setText('.stats div:nth-child(1) b', formatCount(data.indices.length));
   setText('.stats div:nth-child(3) b', t('1 024', '1,024'));
   setText('.plot-title b', t('Carte des vecteurs', 'Vector map'));
   const detail = document.querySelector('.plot-title .sub');
@@ -96,16 +98,6 @@ function setupExplorer() {
     'Coordinates from separately computed maps are not directly comparable.',
   );
 
-  function overlay(indices, trace) {
-    const update = {
-      x: [indices.map(i => data.coordinates[i][0])],
-      y: [indices.map(i => data.coordinates[i][1])],
-      customdata: [indices],
-    };
-    if (data.dims === 3) update.z = [indices.map(i => data.coordinates[i][2])];
-    Plotly.restyle(chart, update, [trace]);
-  }
-
   function resultButton(className, token, meta, metaClass) {
     const button = document.createElement('button');
     const label = document.createElement('span');
@@ -121,6 +113,7 @@ function setupExplorer() {
   }
 
   function select(index) {
+    if (index < 0 || index >= data.indices.length) return;
     const row = data.rows[data.indices[index]];
     get('selected').textContent = row.token;
     const descriptions = [
@@ -153,15 +146,11 @@ function setupExplorer() {
     if (!data.neighbors[index].length) {
       neighborList.textContent = t('Aucun voisin affichable.', 'No neighbors to display.');
     }
-    overlay(visible, data.baseTraces);
-    overlay([index], data.baseTraces + 1);
+    highlightEmbeddingSelection(chart, data, index, visible);
     live.textContent = t('Sélection : ', 'Selected: ') + row.token;
   }
 
-  chart.on('plotly_click', event => {
-    const index = event.points[0]?.customdata;
-    if (Number.isInteger(index)) select(index);
-  });
+  bindEmbeddingSelection(chart, data.dims, select);
 
   search.addEventListener('input', () => {
     const query = search.value.trim().toLocaleLowerCase('fr');
@@ -196,3 +185,10 @@ function setupExplorer() {
 
 if (chart) localizePlot();
 if (get('embedding-data')) setupExplorer();
+const archiveSelection = get('archive-selection');
+if (archiveSelection) {
+  archiveSelection.textContent = t('Clique sur un point pour afficher son token.', 'Click a point to inspect its token.');
+  bindEmbeddingSelection(chart, chart.data[0].type === 'scatter3d' ? 3 : 2, (index, token) => {
+    archiveSelection.textContent = `${t('Token sélectionné', 'Selected token')} : ${token ?? ''} (#${index})`;
+  });
+}
