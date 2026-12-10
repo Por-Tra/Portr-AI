@@ -145,6 +145,13 @@ The manager exposes preparation, training and inference as separate actions:
 `9` full base pipeline, `10` fresh SFT in an isolated run directory.
 Choose **4** when the data are prepared and you want to start a new run.
 
+The local 200M base and selected SFT share `artifacts/pretraining_fr/`.
+Copy that directory to transfer the weights, tokenizer, prepared data and training
+reports. Option **5** reads `sft/source.jsonl` in that directory. Set
+`PORTR_SFT_SOURCE` to select another JSONL. The previous location under
+`artifacts/sft/hf_training/20261117/ctx512/` is still recognized.
+[Model files and SHA-256 checksums](docs/model-200m.json).
+
 A compatible checkpoint is required to resume. Completed or incompatible runs
 are rejected explicitly. New checkpoints record the training contract, tokenizer
 fingerprint and CPU/CUDA RNG state. Training gradients and logged loss are weighted
@@ -476,12 +483,23 @@ Le manager propose des actions distinctes : `1` état, `2` préparation de la ba
 `10` nouveau SFT depuis la base dans un dossier isolé.
 Lorsque les données sont prêtes, choisir **4** pour démarrer le pré-entraînement.
 
-Pour transférer une base entraînée, copier le dossier `artifacts/pretraining_fr/`
-avec son tokenizer, ses poids et ses caches. L'option 2 peut réutiliser les
-caches transférés avec le modèle même si les JSONL d'origine sont restés sur la
-machine d'entraînement. Pour l'option 5, copier également le fichier
-`artifacts/sft/hf_training/20261117/ctx512/source.jsonl` ou indiquer son chemin dans
-la variable d'environnement `PORTR_SFT_SOURCE`.
+Pour transférer la base 200M et son SFT sélectionné, copier le dossier
+`artifacts/pretraining_fr/` avec ses poids, son tokenizer, ses données préparées
+et ses rapports. Les poids restent sur disque et Git suit leur
+[inventaire avec les empreintes SHA-256](docs/model-200m.json).
+
+| Dans `artifacts/pretraining_fr/` | Utilisation |
+| --- | --- |
+| `models/gpt_final_state.pt` | Poids de base chargés par l'option **7** |
+| `sft/active_run.json` | Run dont l'option **8** charge les poids |
+| `sft/source.jsonl` et `sft/data/` | Corpus choisi et données préparées pour le SFT |
+| `benchmark_200m/benchmark_report.md` | Analyse du pré-entraînement et graphiques dans le même dossier |
+| `sft/evaluation/` | Évaluations, 100 questions de validation et régressions sur 10 questions ouvertes et 98 consignes courtes |
+
+L'option **2** réutilise les caches transférés si les JSONL d'origine sont restés
+sur la machine d'entraînement. L'option **5** lit `sft/source.jsonl`. Pour changer
+de corpus, renseigner `PORTR_SFT_SOURCE`. L'ancien emplacement
+`artifacts/sft/hf_training/20261117/ctx512/source.jsonl` reste reconnu.
 
 Une reprise exige un checkpoint compatible. Les nouveaux checkpoints conservent
 le contrat du run, l'empreinte du tokenizer et les états aléatoires CPU/CUDA.
@@ -505,7 +523,7 @@ ayant plusieurs réponses reste entièrement dans un seul split. Une préparatio
 ancienne doit être refaite avec l'option 5, puis un nouveau SFT démarré avec 10.
 La préparation échoue si le jeu ne contient qu'un seul groupe de questions.
 
-`SFT_LOCAL_JSONL_PATH` permet de choisir des paires locales `prompt`/`answer`,
+`PORTR_SFT_SOURCE` permet de choisir des paires locales `prompt`/`answer`,
 avec un champ `group` optionnel pour garder les paraphrases d'une tâche ensemble.
 Un champ `split` explicite (`train`, `dev` ou `val`) conserve les partitions lors
 d'une nouvelle préparation ; les groupes traversant plusieurs partitions sont refusés.
@@ -541,7 +559,7 @@ utilisent le même filtre anti-répétition, réglé par `INFER_NO_REPEAT_NGRAM_
 
 `tools/visualize_model_embeddings.py` crée une carte HTML interactive autonome,
 avec recherche, sélection d'un point et voisins par similarité cosinus. Il charge
-par défaut le **SFT actuellement sélectionné** dans `artifacts/sft/active_run.json`,
+par défaut le **SFT actuellement sélectionné** dans `artifacts/pretraining_fr/sft/active_run.json`,
 sans lancer d'entraînement. `--model base` choisit la base ; un chemin `.pt`
 permet de sélectionner un autre artefact. L'ancien `tools/visualize_embeddings.py`
 reste disponible.

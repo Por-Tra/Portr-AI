@@ -59,6 +59,13 @@ if str(ROOT_DIR) not in sys.path:
 
 from model.gpt_model import GPT
 
+
+def _prefer_local_artifact(path: Path, legacy_path: Path) -> Path:
+    if not path.is_file() and legacy_path.is_file():
+        return legacy_path
+    return path
+
+
 #* Model and data configuration
 VOCAB_SIZE = 32_000
 SEQ_LENGTH = 1024
@@ -113,7 +120,10 @@ PRETRAINING_DIR = ARTIFACTS_DIR / "pretraining_fr"
 PRETRAIN_TEXT_NORMALIZATION = FRENCH_NORMALIZATION
 PRETRAIN_TOKENIZER_SAMPLE_BYTES = 300 * 1024 * 1024
 PRETRAIN_TOKENIZER_SAMPLE_PATH = ROOT_DIR / "data/datasets/tokenizer_sample.jsonl"
-PRETRAIN_TOKENIZER_SEED_PATH = ARTIFACTS_DIR / "pretraining/tokenizer/bpe_model.json"
+PRETRAIN_TOKENIZER_SEED_PATH = _prefer_local_artifact(
+    PRETRAINING_DIR / "tokenizer/seed_bpe_model.json",
+    ARTIFACTS_DIR / "pretraining/tokenizer/bpe_model.json",
+)
 DATASET_JSONL_PATH = ROOT_DIR / "data/datasets/train.jsonl"
 VAL_DATASET_JSONL_PATH = ROOT_DIR / "data/datasets/val.jsonl"
 CHECKPOINT_DIR = str(PRETRAINING_DIR / "checkpoints")
@@ -138,7 +148,10 @@ SFT_LOSS_NORMALIZATION = "sequences"  # Equal example weight, including short ex
 SFT_BATCH_SIZE_CUDA = 2
 SFT_GRAD_ACCUM_STEPS_CUDA = 32
 SFT_DATASET_SPLIT = "local"
-SFT_LOCAL_JSONL_PATH = os.environ.get("PORTR_SFT_SOURCE") or ARTIFACTS_DIR / "sft/hf_training/20261117/ctx512/source.jsonl"
+SFT_LOCAL_JSONL_PATH = os.environ.get("PORTR_SFT_SOURCE") or _prefer_local_artifact(
+    SFT_ROOT_DIR / "source.jsonl",
+    ARTIFACTS_DIR / "sft/hf_training/20261117/ctx512/source.jsonl",
+)
 SFT_MAX_EXAMPLES = 0   # 0 = all examples from the selected local source.
 SFT_VAL_RATIO = 0.02  # Explicit train/dev assignments in the local source take priority.
 SFT_MIN_ANSWER_TOKENS = 1
