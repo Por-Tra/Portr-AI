@@ -44,7 +44,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Visualise les embeddings des tokens.")
     parser.add_argument(
         "--checkpoint",
-        default=str(PROJECT_ROOT / "artifacts/models/gpt_final_state.pt"),
+        default=str(PROJECT_ROOT / "artifacts/pretraining_fr/models/gpt_final_state.pt"),
                         help="Chemin du checkpoint PyTorch.")
     parser.add_argument(
         "--tokenizer",

@@ -1,0 +1,34 @@
+@font-face {
+  font-family: "Barlow Condensed";
+  src: url("asset/BarlowCondensed-Black.woff") format("woff");
+  font-style: normal;
+  font-weight: 900;
+  font-display: swap;
+}
+
+body { background: #f7f7f7; color: #101010; }
+header { background: #ecf52a; border-bottom-color: #101010; }
+header h1 {
+  font: 900 clamp(2.2rem, 5vw, 3.8rem)/0.94 "Barlow Condensed", Impact, sans-serif;
+  text-transform: uppercase;
+}
+.viewer-back {
+  float: right;
+  font: 0.8rem/1.3 Consolas, monospace;
+  color: #101010;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  margin-left: 12px;
+}
+.brand, header p, .stats b, .stats span { color: #101010; }
+.badge { border: 1px solid; border-radius: 0; background: transparent; color: #101010; }
+.card { border: 1px solid #101010; border-radius: 0; }
+aside .section, .plot-foot { border-color: #b7b7b1; }
+aside h2, aside label { text-transform: uppercase; }
+.sub, .plot-foot, #details, .empty, .small, .notice, .neighbor .score { color: #4c4a43; }
+input { border-color: #101010; border-radius: 0; color: #101010; background: #f7f7f7; }
+input:focus, button:focus-visible { outline: 2px solid #b09900; outline-offset: 1px; }
+.result, .neighbor { color: #101010; border-radius: 0; }
+.result:hover, .neighbor:hover { background: #ecf52a; }
+.neighbor:disabled { opacity: .7; cursor: default; }
+.neighbor:disabled:hover { background: white; }
