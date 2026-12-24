@@ -1,35 +1,94 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<html lang="fr">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Embedding projection</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10120f">
+  <meta name="description" content="Documentation, versions, embeddings et benchmarks de Portr-AI, un GPT entraîné sur du texte français.">
+  <title>Portr-AI — Documentation du modèle</title>
+  <link rel="alternate" hreflang="en" href="en/index.html">
+  <link rel="stylesheet" href="style.css">
+
 </head>
-<body>
+<body id="top">
+<a class="skip" href="#main">Aller au contenu</a>
 
-    <img src="./asset/logo.png" alt="Logo" style="width: 500px; height: auto;">
+<header class="site-header">
+  <div class="shell nav-inner">
+    <a class="brand" href="index.html" aria-label="Accueil Portr-AI"><img class="wordmark " src="asset/logo.png" width="2201" height="378" alt="Portr-AI"></a>
+    <nav class="site-nav" aria-label="Navigation principale">
+      <a href="index.html#versions" aria-current="page">Les versions</a>
+      <a href="https://github.com/Por-Tra/Portr-AI">GitHub <span aria-hidden="true">↗</span></a>
+    </nav>
+    <nav class="languages" aria-label="Choix de la langue">
+      <span aria-current="true" lang="fr">FR</span><a href="en/index.html" lang="en" hreflang="en" aria-label="English">EN</a>
+    </nav>
+  </div>
+</header>
 
-    <h1>Embedding projection</h1>
-    <p> This page shows the embedding projection of the data.</p>
-    <p> Actually, we have 3D projections and 2D projections per version.</p>
+<main class="shell landing" id="main">
+  <div class="context"><span>Documentation du projet</span><span>Portr-AI / Python + PyTorch</span></div>
+  <section class="hero" aria-labelledby="main-title">
+    <div class="hero-photo">
+      <div class="photo-ticks" aria-hidden="true"></div>
+      <div class="hero-copy">
+        <h1 class="display" id="main-title">Un GPT<br>français.</h1>
+        <p>Un modèle de langage construit de zéro, de la tokenisation BPE à la génération de texte.</p>
+        <a class="button button-outline" href="#versions">Explorer les versions <span aria-hidden="true">↓</span></a>
+      </div>
+    </div>
+    <aside class="hero-feature" aria-labelledby="featured-version">
+      <div class="feature-top"><span>Dernière release</span><span class="slashes" aria-hidden="true"></span></div>
+      <div class="chip-frame" aria-hidden="true"><img src="asset/processeur-ascii.png" width="938" height="817" alt=""></div>
+      <div class="feature-model">
+        <h2 class="display" id="featured-version">200 M</h2>
+        <p>Paramètres</p>
+      </div>
+      <a class="button button-dark" href="version/v-1-1-1/index.html">Voir la v1.1.1 <span aria-hidden="true">↗</span></a>
+    </aside>
+  </section>
+  <section class="version-index" id="versions" aria-labelledby="version-index-title">
+    <header class="section-heading">
+      <h2 class="display" id="version-index-title">Versions.</h2>
+      <p>Releases, embeddings et mesures du modèle.</p>
+    </header>
+    <ul class="version-list">
 
+      <li id="v-1-1-1">
+        <a class="version-row is-latest" href="version/v-1-1-1/index.html">
+          <span class="version-number display">v1.1.1</span>
+          <span class="row-description"><strong>Le modèle 200 M</strong><span>Un nouveau pré-entraînement en français et un kit Windows hors ligne avec les variantes Base et SFT.</span></span>
+          <span class="row-method">PCA / 2D–3D</span>
+          <span class="row-arrow" aria-hidden="true">↗</span>
+        </a>
+      </li>
+      <li id="v-1-0-1">
+        <a class="version-row" href="version/v-1-0-1/index.html">
+          <span class="version-number display">v1.0.1</span>
+          <span class="row-description"><strong>Deux modes d’inférence</strong><span>Deux archives autonomes pour continuer un texte ou répondre à une consigne. Chacune fournit ses poids, son tokenizer et son lanceur.</span></span>
+          <span class="row-method">PCA / 2D–3D</span>
+          <span class="row-arrow" aria-hidden="true">↗</span>
+        </a>
+      </li>
+      <li id="v-1-0-0">
+        <a class="version-row" href="version/v-1-0-0/index.html">
+          <span class="version-number display">v1.0.0</span>
+          <span class="row-description"><strong>Les premières projections</strong><span>Le premier modèle du projet, avec un tokenizer BPE maison, un Transformer entraîné sur du texte français et ses cartes UMAP.</span></span>
+          <span class="row-method">UMAP / 2D–3D</span>
+          <span class="row-arrow" aria-hidden="true">↗</span>
+        </a>
+      </li>
+    </ul>
+  </section>
+</main>
 
-    <h1>Package version</h1>
-
-    <h3>Version 1.0.0</h3>
-    <select id="version-select" onchange="location = this.value;" label="Select projection variant">
-        <option value="version/v-1-0-0/V-1-0-0_embeddings_umap_3d.html">V-1-0-0 3D</option>
-        <option value="version/v-1-0-0/V-1-0-0_embeddings_umap_2d.html">V-1-0-0 2D</option>
-    </select>
-
-    <h3>Version 1.0.1</h3>
-    <select id="version-select" onchange="location = this.value;" label="Select projection variant">
-        <option value="version/v-1-0-1/V-1-0-1_embeddings_pca_3d.html">V-1-0-1 3D</option>
-        <option value="version/v-1-0-1/V-1-0-1_embeddings_pca_2d.html">V-1-0-1 2D</option>
-    </select>
-
-    
-    
-
+<footer class="site-footer">
+  <div class="shell footer-inner">
+    <a class="brand" href="index.html"><img class="wordmark " src="asset/logo.png" width="2201" height="378" alt="Portr-AI"></a>
+    <a href="index.html#versions">Toutes les versions <span aria-hidden="true">↗</span></a>
+    <a href="https://github.com/Por-Tra/Portr-AI">Code source <span aria-hidden="true">↗</span></a>
+    <a href="#top">Haut de page <span aria-hidden="true">↑</span></a>
+  </div>
+</footer>
 </body>
 </html>

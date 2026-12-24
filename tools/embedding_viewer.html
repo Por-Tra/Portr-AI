@@ -35,18 +35,14 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 325px;gap:18px;padding:22p
 </div>
 <script id="embedding-data" type="application/json">{{DATA}}</script>
 <script>
-'use strict';
+{{INTERACTION}}
 const data = JSON.parse(document.getElementById('embedding-data').textContent);
 const chart = document.getElementById('embedding-map');
 const displayed = new Map(data.indices.map((id,i)=>[id,i]));
 const get = id => document.getElementById(id);
 function pointText(row){return row.token+(row.text_number?' · texte '+row.text_number+', position '+row.position:'');}
-function overlay(indices, trace){
- const update={x:[indices.map(i=>data.coordinates[i][0])],y:[indices.map(i=>data.coordinates[i][1])],customdata:[indices]};
- if(data.dims===3)update.z=[indices.map(i=>data.coordinates[i][2])];
- Plotly.restyle(chart,update,[trace]);
-}
 function select(i){
+ if(i<0||i>=data.indices.length)return;
  const row=data.rows[data.indices[i]];
  get('selected').textContent=row.token;
  const detail=['ID du vecteur : '+row.id];
@@ -67,13 +63,10 @@ function select(i){
   list.append(b);
  });
  if(!data.neighbors[i].length)list.textContent='Aucun voisin : la similarite est indefinie pour ce vecteur.';
- overlay(visible,data.baseTraces);overlay([i],data.baseTraces+1);
+ highlightEmbeddingSelection(chart,data,i,visible);
  get('live').textContent='Selection : '+pointText(row);
 }
-chart.on('plotly_click',event=>{
- const value=event.points[0].customdata;
- if(Number.isInteger(value))select(value);
-});
+bindEmbeddingSelection(chart,data.dims,select);
 function search(){
  const query=get('search').value.trim().toLocaleLowerCase('fr');
  const results=get('results');results.replaceChildren();
